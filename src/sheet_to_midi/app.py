@@ -8,7 +8,8 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
@@ -18,6 +19,7 @@ from sheet_to_midi.jobs import Job, JobRunner, JobStore, Status
 from sheet_to_midi.midi import MidiOptions
 from sheet_to_midi.omr import OmrEngine, make_engine
 
+STATIC_DIR = Path(__file__).parent / "static"
 READ_CHUNK = 1024 * 1024
 # Room for the multipart boundaries, headers and the two small option fields.
 MULTIPART_OVERHEAD = 64 * 1024
@@ -52,6 +54,15 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
     )
     app.state.settings = settings
     app.state.jobs = store
+    page = index_page(settings)
+
+    # Registered before the mount, so the template is never served with its placeholders.
+    @app.get("/", response_class=HTMLResponse)
+    @app.get("/static/index.html", response_class=HTMLResponse, include_in_schema=False)
+    def index() -> HTMLResponse:
+        return HTMLResponse(page)
+
+    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/health")
     def health() -> dict[str, object]:
@@ -104,6 +115,18 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
         return _download(store.musicxml(job.id), MUSICXML_TYPE, job.filename, ".musicxml")
 
     return app
+
+
+def index_page(settings: Settings) -> str:
+    """The upload page, with this deployment's limits filled in."""
+    page = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for name, value in {
+        "max_upload_mb": settings.max_upload_mb,
+        "max_upload_bytes": settings.max_upload_bytes,
+        "max_pages": settings.max_pages,
+    }.items():
+        page = page.replace("{{" + name + "}}", str(value))
+    return page
 
 
 class UploadLimit:
