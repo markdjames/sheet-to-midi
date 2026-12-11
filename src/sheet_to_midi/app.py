@@ -22,7 +22,13 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sheet_to_midi.config import Settings
-from sheet_to_midi.input import FileTooLarge, InputError, check_upload, parse_page_selection
+from sheet_to_midi.input import (
+    FileTooLarge,
+    InputError,
+    check_file_count,
+    check_uploads,
+    parse_page_selection,
+)
 from sheet_to_midi.jobs import Busy, Job, JobRunner, JobStore, NotFinished, Status
 from sheet_to_midi.limits import RateLimiter, client_address
 from sheet_to_midi.midi import (
@@ -38,8 +44,10 @@ log = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 READ_CHUNK = 1024 * 1024
-# Room for the multipart boundaries, headers and the three small option fields.
+# Room for the multipart boundaries, headers and the three small option fields, and for the
+# boundary and headers of each file part, of which there may be one per page.
 MULTIPART_OVERHEAD = 64 * 1024
+FILE_PART_OVERHEAD = 1024
 DOWNLOAD_STEM_MAX = 80
 MIDI_TYPE = "audio/midi"
 MUSICXML_TYPE = "application/vnd.recordare.musicxml+xml"
@@ -122,7 +130,9 @@ def create_app(
     app.add_middleware(
         UploadLimit,
         path="/api/jobs",
-        max_bytes=settings.max_upload_bytes + MULTIPART_OVERHEAD,
+        max_bytes=settings.max_upload_bytes
+        + MULTIPART_OVERHEAD
+        + settings.max_pages * FILE_PART_OVERHEAD,
         message=_too_large(settings),
     )
     limiter = RateLimiter(settings.rate_limit_per_hour)
@@ -178,19 +188,26 @@ def create_app(
     @app.post("/api/jobs", status_code=202)
     def create_job(
         request: Request,
-        file: Annotated[UploadFile, File()],
+        file: Annotated[list[UploadFile], File()],
         tempo_bpm: Annotated[str | None, Form()] = None,
         instrument_program: Annotated[str | None, Form()] = None,
         pages: Annotated[str | None, Form()] = None,
     ) -> dict[str, str]:
+        """Start a job for one PDF or image, or for several images (the `file` field sent once
+        for each), which are the score's pages in the order they are sent."""
         options = _options(tempo_bpm, instrument_program)
         try:
             selected_pages = parse_page_selection(pages, settings.max_pages)
         except InputError as error:
             raise HTTPException(400, str(error)) from error
+        try:
+            # Before any file is read.
+            check_file_count(len(file), settings)
+        except InputError as error:
+            raise HTTPException(400, str(error)) from error
         data = _read_capped(file, settings)
         try:
-            check_upload(data, settings)
+            check_uploads(data, settings)
         except FileTooLarge as error:
             raise HTTPException(413, str(error)) from error
         except InputError as error:
@@ -204,7 +221,7 @@ def create_app(
                 limiter.undo(client)
             raise HTTPException(503, QUEUE_FULL)
         try:
-            job = store.create(data, file.filename or "", options, selected_pages)
+            job = store.create(data, file[0].filename or "", options, selected_pages)
             runner.submit(job.id)
         except BaseException:
             runner.release()
@@ -568,21 +585,26 @@ def _options(tempo_bpm: str | None, instrument_program: str | None) -> MidiOptio
     return MidiOptions(tempo_bpm=bpm, instrument_program=program)
 
 
-def _read_capped(file: UploadFile, settings: Settings) -> bytes:
-    """The upload, refusing it with 413 as soon as it passes the size limit."""
+def _read_capped(files: list[UploadFile], settings: Settings) -> list[bytes]:
+    """The uploaded files, refusing them with 413 as soon as together they pass the size
+    limit."""
     limit = settings.max_upload_bytes
-    chunks: list[bytes] = []
     size = 0
-    while chunk := file.file.read(READ_CHUNK):
-        size += len(chunk)
-        if size > limit:
-            raise HTTPException(413, _too_large(settings))
-        chunks.append(chunk)
-    return b"".join(chunks)
+    uploads = []
+    for file in files:
+        chunks: list[bytes] = []
+        while chunk := file.file.read(READ_CHUNK):
+            size += len(chunk)
+            if size > limit:
+                raise HTTPException(413, _too_large(settings, len(files)))
+            chunks.append(chunk)
+        uploads.append(b"".join(chunks))
+    return uploads
 
 
-def _too_large(settings: Settings) -> str:
-    return f"This file is too large; the limit is {settings.max_upload_mb} MB."
+def _too_large(settings: Settings, files: int = 1) -> str:
+    what = "This file is" if files == 1 else "These files are"
+    return f"{what} too large; the limit is {settings.max_upload_mb} MB."
 
 
 def _job(store: JobStore, job_id: str) -> Job:

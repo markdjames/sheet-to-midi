@@ -1,4 +1,7 @@
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -41,6 +44,7 @@ def test_page_shows_this_deployments_limits(client):
     [
         ("/static/style.css", "text/css", ".drop"),
         ("/static/app.js", "javascript", "/api/jobs"),
+        ("/static/files.js", "javascript", "byName"),
     ],
 )
 def test_static_assets_are_served(client, path, content_type, marker):
@@ -127,3 +131,88 @@ def test_the_page_has_a_labelled_pages_field(client):
     page = client.get("/").text
     assert '<label for="pages-choice">' in page
     assert 'id="pages-choice" name="pages"' in page
+
+
+def test_the_page_takes_several_files(client):
+    page = client.get("/").text
+    file_input = re.search(r'<input id="file"[^>]*>', page)
+    assert file_input is not None
+    assert "multiple" in file_input.group(0)
+    assert 'id="chosen-list"' in page
+    assert 'data-max-pages="3"' in page
+    # files.js defines what app.js uses, so it has to come first.
+    assert page.index('src="/static/files.js"') < page.index('src="/static/app.js"')
+
+
+def run_files_js(script: str) -> object:
+    """Run `script` in Node with files.js as `Files`, and return what it prints as JSON."""
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node isn't installed")
+    program = f"const Files = require({json.dumps(str(STATIC / 'files.js'))});\n{script}"
+    result = subprocess.run(
+        [node, "-e", program], capture_output=True, text=True, timeout=30, check=True
+    )
+    return json.loads(result.stdout)
+
+
+def test_the_file_list_sorts_by_name_with_numbers_as_numbers():
+    names = run_files_js(
+        """
+        const names = ["page 10.png", "Page 2.png", "page 1.png", "page 9.jpg", "cover.png"];
+        const files = names.map((name) => ({ name, type: "image/png", size: 1 }));
+        console.log(JSON.stringify(Files.byName(files).map((file) => file.name)));
+        """
+    )
+    assert names == ["cover.png", "page 1.png", "Page 2.png", "page 9.jpg", "page 10.png"]
+
+
+def test_the_file_list_moves_a_file_up_or_down_and_stays_put_at_either_end():
+    moved = run_files_js(
+        """
+        const files = ["a", "b", "c"].map((name) => ({ name }));
+        const names = (list) => list.map((file) => file.name).join("");
+        console.log(JSON.stringify([
+          names(Files.move(files, 2, -1)),
+          names(Files.move(files, 0, 1)),
+          names(Files.move(files, 0, -1)),
+          names(Files.move(files, 2, 1)),
+          names(files),
+        ]));
+        """
+    )
+    assert moved == ["acb", "bac", "abc", "abc", "abc"]
+
+
+def test_the_page_refuses_what_the_server_would_before_uploading():
+    from sheet_to_midi.input import PDF_ALONE
+
+    answers = run_files_js(
+        """
+        const file = (name, type, size = 10) => ({ name, type, size });
+        const limits = { maxBytes: 100, maxMb: 1, maxPages: 3 };
+        const png = file("a.png", "image/png");
+        const pdf = file("b.pdf", "application/pdf");
+        const big = file("c.png", "image/png", 60);
+        console.log(JSON.stringify({
+          pdfWithImage: Files.problem([png, pdf], limits),
+          twoPdfs: Files.problem([pdf, pdf], limits),
+          onePdf: Files.problem([pdf], limits),
+          images: Files.problem([png, png, png], limits),
+          tooMany: Files.problem([png, png, png, png], limits),
+          tooLarge: Files.problem([big, big], limits),
+          notMusic: Files.problem([png, file("notes.txt", "text/plain")], limits),
+          constant: Files.PDF_ALONE,
+        }));
+        """
+    )
+    assert answers == {
+        "pdfWithImage": PDF_ALONE,
+        "twoPdfs": PDF_ALONE,
+        "onePdf": None,
+        "images": None,
+        "tooMany": "That's 4 files; the limit is 3 pages.",
+        "tooLarge": "These files are too large; the limit is 1 MB.",
+        "notMusic": "File 2 of 2: This file isn't a PDF, PNG or JPEG. Upload one of those.",
+        "constant": PDF_ALONE,
+    }

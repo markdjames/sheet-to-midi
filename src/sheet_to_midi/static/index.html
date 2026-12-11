@@ -5,32 +5,48 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Sheet to MIDI</title>
     <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/files.js" defer></script>
     <script src="/static/app.js" defer></script>
   </head>
-  <body data-max-upload-bytes="{{max_upload_bytes}}" data-max-upload-mb="{{max_upload_mb}}">
+  <body data-max-upload-bytes="{{max_upload_bytes}}" data-max-upload-mb="{{max_upload_mb}}"
+        data-max-pages="{{max_pages}}">
     <main>
       <h1>Sheet to MIDI</h1>
       <p class="lead">Upload printed sheet music and get it back as MIDI and MusicXML.</p>
 
       <section id="choose" aria-labelledby="choose-heading">
-        <h2 id="choose-heading" class="visually-hidden">Choose a file</h2>
+        <h2 id="choose-heading" class="visually-hidden">Choose your files</h2>
         <p id="notice" class="notice" hidden></p>
         <p class="field pages-field">
           <label for="pages-choice">Pages <span class="optional">(optional)</span></label>
           <input id="pages-choice" name="pages" type="text" inputmode="numeric" autocomplete="off"
                  spellcheck="false" maxlength="200" placeholder="All" aria-describedby="pages-hint">
-          <span id="pages-hint" class="hint">Only for a PDF: which pages to convert, for example
-            1-3,5. Leave it blank for every page. Set this before you choose the file.</span>
+          <span id="pages-hint" class="hint">Which pages to convert, for example 1-3,5, counting
+            the pages of a PDF or the images in the order listed. Leave it blank for every
+            page.</span>
         </p>
         <div id="drop" class="drop">
-          <p class="drop-title">Drop a file here</p>
+          <p class="drop-title">Drop files here</p>
           <p>or</p>
-          <input id="file" type="file" class="visually-hidden"
+          <input id="file" type="file" class="visually-hidden" multiple
                  accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
                  aria-describedby="limits">
-          <label for="file" class="button">Choose file</label>
-          <p id="limits" class="limits">PDF, PNG or JPEG, up to {{max_upload_mb}} MB and {{max_pages}} pages.</p>
+          <label for="file" class="button">Choose files</label>
+          <p id="limits" class="limits">One PDF, or PNG or JPEG images with a page in each,
+            up to {{max_upload_mb}} MB and {{max_pages}} pages.</p>
         </div>
+
+        <section id="chosen" class="chosen" aria-labelledby="chosen-heading" hidden>
+          <h2 id="chosen-heading" tabindex="-1">Chosen files</h2>
+          <p class="hint">The pages are read in this order. Images are sorted by name; move one
+            up or down to change it.</p>
+          <ol id="chosen-list" class="chosen-list"></ol>
+          <p id="chosen-problem" class="error" role="alert"></p>
+          <p class="convert">
+            <button type="button" id="convert" class="button">Convert</button>
+            <button type="button" id="clear" class="button secondary">Clear</button>
+          </p>
+        </section>
 
         <section class="tips" aria-labelledby="tips-heading">
           <h2 id="tips-heading">Works best with</h2>
@@ -121,7 +137,7 @@
         <h2 id="failed-heading" tabindex="-1">That didn't work</h2>
         <p id="error" class="error"></p>
         <div class="finish">
-          <button type="button" class="button again">Try another file</button>
+          <button type="button" class="button again">Try again</button>
           <button type="button" id="delete-failed" class="button secondary" hidden>Delete my files</button>
         </div>
         <p id="delete-failed-message" class="player-message" role="status"></p>

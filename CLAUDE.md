@@ -1,6 +1,6 @@
 # Sheet to MIDI
 
-Web app: upload a PDF or image of printed sheet music, get back MIDI and MusicXML.
+Web app: upload a PDF or images of printed sheet music, get back MIDI and MusicXML.
 This repo is built by the software factory (markdjames/software-factory, Repo key
 `sheet-to-midi`, risk: low): each Jira ticket in project SF becomes one PR.
 
@@ -8,6 +8,7 @@ This repo is built by the software factory (markdjames/software-factory, Repo ke
 
 ```
 upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► OMR engine ──► MusicXML ──► MIDI
+(one PDF or image, or several images as the pages of one score)
 ```
 
 - **Input**: pypdfium2 (PDFium) renders PDF pages. Not PyMuPDF, which is AGPL and would be
@@ -34,7 +35,17 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   (`parse_page_selection`, malformed or past `MAX_PAGES` is a 400) and checked against the
   rendered page count in the job (`select_pages`). Every page is still rendered, for the
   preview; only the selected ones reach the engine.
-- **Jobs** (`jobs.py`): `JobStore` keeps each job in `DATA_DIR/jobs/<id>/` (the upload,
+- **Several images**: `POST /api/jobs` takes the `file` field once per file. One file of any
+  type works as it always has; several must all be PNG or JPEG (a PDF with anything is a 400,
+  `PDF_ALONE`), at most `MAX_PAGES` of them and `MAX_UPLOAD_MB` together. `check_uploads` and
+  `prepare_pages` take the list: each image is checked and prepared as a single image is, as
+  page `page_name(n)` in the order sent, and a message about one says "File n of m: ...". The
+  job's `filename` is the first file's, and `job.uploads` counts the files. Still one upload for
+  the rate limit and one queue place. The page lists the chosen files, sorted by name with
+  numbers as numbers (`static/files.js`, plain functions the tests run in Node), and uploads
+  them with its Convert button.
+- **Jobs** (`jobs.py`): `JobStore` keeps each job in `DATA_DIR/jobs/<id>/` (the upload as
+  `upload`, or several as `upload`, `upload-2`, ... in order,
   `pages/`, `musicxml/`, `score.mid`, `score.musicxml` and `job.json`, replaced atomically);
   IDs are `secrets.token_urlsafe(16)` and anything else is a 404 before a path is built.
   `JobRunner` runs them on `MAX_CONCURRENT_JOBS` threads (default 1): `queued` → `processing`
@@ -93,7 +104,7 @@ src/sheet_to_midi/
   midi.py       MusicXML files → one joined score → MIDI + score.musicxml (to_midi)
   jobs.py       JobStore (jobs on disk) and JobRunner (background worker threads)
   limits.py     RateLimiter and client_address for the upload gate
-  static/       the upload page (index.html, style.css, app.js)
+  static/       the upload page (index.html, style.css, app.js, files.js)
 tests/          pytest; tests needing Audiveris are marked @pytest.mark.audiveris
 Dockerfile                     linux/amd64 image (ubuntu:24.04, Audiveris, non-root, /data
                                volume, HEALTHCHECK on /health); tests/test_docker.py checks it

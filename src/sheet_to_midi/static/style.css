@@ -121,6 +121,53 @@ input:focus-visible + .button {
   outline-offset: 2px;
 }
 
+.chosen {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 1rem 1.5rem 1.5rem;
+  margin-top: 1rem;
+}
+
+.chosen h2 {
+  font-size: 1.125rem;
+}
+
+.chosen-list {
+  padding-left: 1.75rem;
+}
+
+.chosen-list li {
+  padding: 0.375rem 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.chosen-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.chosen-name {
+  flex: 1 1 12rem;
+  overflow-wrap: anywhere;
+}
+
+.chosen-size {
+  color: var(--muted);
+}
+
+.chosen-file .button {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.75rem;
+}
+
+.chosen .error:empty {
+  display: none;
+}
+
+.convert,
 .downloads {
   display: flex;
   flex-wrap: wrap;
