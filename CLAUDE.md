@@ -12,9 +12,15 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
 
 - **Input**: pypdfium2 (PDFium) renders PDF pages. Not PyMuPDF, which is AGPL and would be
   imported in-process. Images (PNG, JPEG) are checked and normalised.
-- **OMR engine**: an `OmrEngine` interface; Audiveris is the default implementation, run as a
-  subprocess (`Audiveris -batch -transcribe -export -output <dir> <file>`, which writes
-  `<name>.mxl`). Never modify or vendor Audiveris (AGPL); only call the binary.
+- **OMR engine**: an `OmrEngine` interface (`omr/`), chosen by `OMR_ENGINE` (default
+  `audiveris`) through `make_engine`. Audiveris is the default implementation, run as a
+  subprocess (`Audiveris -batch -transcribe -export -output <dir> <page>...`, with a timeout of
+  `OMR_TIMEOUT_S` per page). Never modify or vendor Audiveris (AGPL); only call the binary.
+  Audiveris treats each input image as its own book and writes `<page>.mxl` per page (or
+  `<page>.mvt<N>.mxl` for several movements), and nothing for a blank page. So
+  `recognise(pages, workdir)` returns a **list** of MusicXML files in page order, one Audiveris
+  run for all pages; merging them into one piece is the MIDI step's job. `FakeEngine` keeps
+  the same contract for unit tests.
 - **MIDI**: music21 converts MusicXML to MIDI.
 - **Web**: FastAPI serves a JSON API and a static page. Jobs run in the background, with their
   files under `DATA_DIR`.
@@ -25,6 +31,8 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
 src/sheet_to_midi/
   app.py        FastAPI app factory (create_app) and routes
   config.py     Settings from environment variables
+  input.py      upload → page PNGs (prepare_pages)
+  omr/          OmrEngine protocol, AudiverisEngine, FakeEngine, make_engine
 tests/          pytest; tests needing Audiveris are marked @pytest.mark.audiveris
 scripts/install-audiveris.sh   pinned Audiveris install (unpacks the .deb; prints the binary path)
 scripts/make-fixtures.py       regenerates tests/fixtures (MusicXML with known notes + 300 DPI PNG)

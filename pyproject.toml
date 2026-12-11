@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
+    "music21>=10.5.2",
     "pillow>=13.0.0",
     "pypdfium2>=5.15.2",
     "uvicorn[standard]>=0.32",
