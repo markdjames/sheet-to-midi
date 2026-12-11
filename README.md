@@ -1,7 +1,7 @@
 # Sheet to MIDI
 
-A web app that transcribes sheet music into MIDI. Upload a PDF or an image of a printed score
-and download a MIDI file, plus the MusicXML it was made from so you can fix recognition errors
+A web app that transcribes sheet music into MIDI. Upload a PDF or images of a printed score
+(one per page) and download a MIDI file, plus the MusicXML it was made from so you can fix recognition errors
 in a notation editor such as MuseScore.
 
 Status: early development. The pipeline is being built ticket by ticket; see CLAUDE.md.
@@ -26,7 +26,9 @@ uv sync
 uv run uvicorn sheet_to_midi.app:app --reload
 ```
 
-Then open http://localhost:8000/ to upload a file in the browser. From the command line:
+Then open http://localhost:8000/ to upload files in the browser: choose or drop one PDF, or
+an image of each page, check their order in the list (images are sorted by name, `page 2`
+before `page 10`, and can be moved up or down or removed), then Convert. From the command line:
 
 ```sh
 curl -F file=@score.pdf -F tempo_bpm=90 http://localhost:8000/api/jobs   # → 202 {"id", "status"}
@@ -34,8 +36,19 @@ curl http://localhost:8000/api/jobs/<id>                                # poll u
 curl -OJ http://localhost:8000/api/jobs/<id>/score.mid                  # or score.musicxml
 ```
 
+A score scanned or photographed a page at a time is sent as several images, by repeating
+`file`; they are joined into one score in the order sent:
+
+```sh
+curl -F file=@page1.png -F file=@page2.png http://localhost:8000/api/jobs
+```
+
+They must all be PNG or JPEG (a PDF has to be sent on its own), at most `MAX_PAGES` of them and
+`MAX_UPLOAD_MB` in all. A job of several images is one upload for the rate limit.
+
 `tempo_bpm` and `instrument_program` (General MIDI 0–127) are optional, and so is `pages`
-(for example `1-3,5`), which recognises only those pages of a PDF. Once a job is done its MIDI
+(for example `1-3,5`), which recognises only those pages of a PDF, or those of the images,
+counted in the order sent. Once a job is done its MIDI
 can be made again with another tempo or instrument, without recognising the music again; the
 MusicXML is left as it is:
 
@@ -53,7 +66,7 @@ Run one server process per `DATA_DIR`: on startup it fails any job a previous ru
 
 ### What is kept, and for how long
 
-A job's directory holds the upload, its page images, the MusicXML, the MIDI and Audiveris's log.
+A job's directory holds the upload (every file of it), its page images, the MusicXML, the MIDI and Audiveris's log.
 It is deleted `RETENTION_MINUTES` after the job finishes (or fails): the app looks for expired
 jobs at startup and every five minutes, so a job may outlast its retention by up to that much.
 An expired job answers `410 Gone` with "This result has expired, please upload again." For
@@ -121,8 +134,8 @@ Audiveris.
 | `MAX_QUEUED_JOBS` | `10` | Jobs that may wait for a turn. When the queue is full, uploads get `503` "Busy, please try again in a few minutes". |
 | `RATE_LIMIT_PER_HOUR` | `10` | Uploads one client may make in any hour; more get `429` with `Retry-After`. Counted in memory, so a restart forgets them. Uploads refused as too large or unreadable count too; ones refused with `429` or `503` don't. Each address counts on its own, so an IPv6 client with many addresses gets a limit for each. |
 | `TRUST_PROXY` | `false` | Count uploads against the last address in `X-Forwarded-For` rather than the connection's. Set it only behind a proxy that adds that header, or anyone can choose their own address. |
-| `MAX_UPLOAD_MB` | `20` | Largest upload. A bigger body is refused as it arrives, before the rest is read. |
-| `MAX_PAGES` | `20` | Most pages in a PDF. |
+| `MAX_UPLOAD_MB` | `20` | Largest upload, counting every file in it. A bigger body is refused as it arrives, before the rest is read. |
+| `MAX_PAGES` | `20` | Most pages in a PDF, and most images in one upload. |
 | `MAX_IMAGE_PIXELS` | `60000000` | Most pixels in an uploaded image (refused from its header, before decoding) or a rendered PDF page (rendered at a lower DPI to fit). Also Pillow's own `MAX_IMAGE_PIXELS`. |
 | `MAX_PAGE_INCHES` | `50` | Longest side of a PDF page, in inches. |
 | `RETENTION_MINUTES` | `60` | How long a finished job's files are kept before they are deleted. The upload page states it. |

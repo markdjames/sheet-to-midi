@@ -9,10 +9,12 @@ import pypdf
 import pytest
 from fastapi.testclient import TestClient
 from music21 import converter
+from PIL import Image
 
 from sheet_to_midi import jobs as jobs_module
 from sheet_to_midi.app import create_app, download_name
 from sheet_to_midi.config import Settings
+from sheet_to_midi.input import PDF_ALONE
 from sheet_to_midi.jobs import INTERRUPTED, UNAVAILABLE, UNEXPECTED, JobStore, NotFinished, Status
 from sheet_to_midi.midi import INSTRUMENT_CHOICES, WRITE_FAILED, ConversionFailed, MidiOptions
 from sheet_to_midi.omr import FakeEngine, RecognitionFailed
@@ -686,3 +688,150 @@ def test_end_to_end_with_audiveris(tmp_path, monkeypatch):
     # was written outside DATA_DIR.
     assert list((tmp_path / "data" / "jobs").glob("*/musicxml/cache/AudiverisLtd/**/*.log"))
     assert not outside.exists()
+
+
+# Several images as the pages of one score
+
+
+def page_png(width: int, height: int) -> bytes:
+    """A blank page whose size tells it apart from the others."""
+    buffer = io.BytesIO()
+    Image.new("L", (width, height), 255).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+PORTRAIT = page_png(1600, 2000)
+LANDSCAPE = page_png(2000, 1600)
+SQUARE = page_png(1800, 1800)
+
+
+def upload_files(client: TestClient, files: list[tuple[str, bytes]], **form):
+    return client.post(
+        "/api/jobs",
+        files=[("file", (name, data, "application/octet-stream")) for name, data in files],
+        data=form,
+    )
+
+
+def test_several_images_are_one_job_with_a_page_each_in_the_order_sent(tmp_path):
+    engine = FakeEngine(SCALE_XML)
+    with TestClient(create_app(settings(tmp_path), engine=engine)) as client:
+        response = upload_files(client, [("b.png", LANDSCAPE), ("a.png", PORTRAIT)])
+        assert response.status_code == 202
+        job = wait(client, response.json()["id"])
+        assert (job["status"], job["pages"], job["selected_pages"]) == ("done", 2, None)
+        sizes = []
+        for number in (1, 2):
+            page = client.get(f"/api/jobs/{job['id']}/pages/{number}.png")
+            assert page.status_code == 200
+            with Image.open(io.BytesIO(page.content)) as image:
+                sizes.append(image.size)
+        midi = client.get(job["downloads"]["midi"])
+        musicxml = client.get(job["downloads"]["musicxml"])
+    # The pages are in the order sent, not by name.
+    assert sizes == [(2000, 1600), (1600, 2000)]
+    assert [[page.name for page in call] for call in engine.calls] == [
+        ["page-001.png", "page-002.png"]
+    ]
+    # One score, joined from both pages, named after the first file.
+    assert 'filename="b.mid"' in midi.headers["content-disposition"]
+    (tmp_path / "got.musicxml").write_bytes(musicxml.content)
+    assert pitches(tmp_path / "got.musicxml") == SCALE * 2
+
+
+def test_each_uploaded_image_is_kept_in_the_job_in_order(client, tmp_path):
+    job_id = upload_files(client, [("1.png", PORTRAIT), ("2.png", LANDSCAPE), ("3.png", SQUARE)])
+    job_id = job_id.json()["id"]
+    wait(client, job_id)
+    job_dir = tmp_path / "data" / "jobs" / job_id
+    assert (job_dir / "upload").read_bytes() == PORTRAIT
+    assert (job_dir / "upload-2").read_bytes() == LANDSCAPE
+    assert (job_dir / "upload-3").read_bytes() == SQUARE
+    assert json.loads((job_dir / "job.json").read_text())["uploads"] == 3
+
+
+def test_a_jpeg_and_a_png_together_are_fine(client):
+    buffer = io.BytesIO()
+    Image.new("L", (1600, 2000), 255).save(buffer, format="JPEG")
+    job = wait(
+        client,
+        upload_files(client, [("a.jpg", buffer.getvalue()), ("b.png", PORTRAIT)]).json()["id"],
+    )
+    assert (job["status"], job["pages"]) == ("done", 2)
+
+
+def test_the_page_selection_picks_among_the_images(tmp_path):
+    engine = FakeEngine(SCALE_XML)
+    with TestClient(create_app(settings(tmp_path), engine=engine)) as client:
+        files = [("a.png", PORTRAIT), ("b.png", LANDSCAPE), ("c.png", SQUARE)]
+        job = wait(client, upload_files(client, files, pages="3,1").json()["id"])
+    assert (job["status"], job["pages"], job["selected_pages"]) == ("done", 3, [1, 3])
+    assert [[page.name for page in call] for call in engine.calls] == [
+        ["page-001.png", "page-003.png"]
+    ]
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        [("a.pdf", "pdf"), ("b.png", "png")],
+        [("a.png", "png"), ("b.pdf", "pdf")],
+        [("a.pdf", "pdf"), ("b.pdf", "pdf")],
+    ],
+)
+def test_a_pdf_with_any_other_file_is_refused(client, tmp_path, files):
+    data = {"pdf": make_pdf(1), "png": PORTRAIT}
+    response = upload_files(client, [(name, data[kind]) for name, kind in files])
+    assert response.status_code == 400
+    assert response.json()["detail"] == PDF_ALONE
+    assert not list((tmp_path / "data").glob("jobs/*"))
+
+
+def test_more_images_than_the_page_limit_are_refused(tmp_path):
+    with TestClient(create_app(settings(tmp_path, max_pages=2))) as client:
+        response = upload_files(client, [("a.png", PORTRAIT)] * 3)
+    assert response.status_code == 400
+    assert response.json()["detail"] == "That's 3 files; the limit is 2 pages."
+    assert not list((tmp_path / "data").glob("jobs/*"))
+
+
+def test_images_over_the_size_limit_together_are_refused(tmp_path):
+    # Each is well under 1 MB; together they are over it.
+    padded = PORTRAIT + b"\0" * (600 * 1024)
+    with TestClient(create_app(settings(tmp_path, max_upload_mb=1))) as client:
+        assert upload_files(client, [("a.png", padded)]).status_code != 413
+        response = upload_files(client, [("a.png", padded), ("b.png", padded)])
+    assert response.status_code == 413
+    assert "1 MB" in response.json()["detail"]
+
+
+def test_images_just_over_the_size_limit_together_are_refused_by_the_route(tmp_path):
+    # Under the limit plus the multipart allowance, so the route's own count refuses them.
+    half = PORTRAIT + b"\0" * (520 * 1024 - len(PORTRAIT))
+    with TestClient(create_app(settings(tmp_path, max_upload_mb=1))) as client:
+        response = upload_files(client, [("a.png", half), ("b.png", half)])
+    assert response.status_code == 413
+    assert response.json()["detail"] == "These files are too large; the limit is 1 MB."
+
+
+def test_a_damaged_second_image_is_refused_naming_it(client, tmp_path):
+    damaged = PORTRAIT[:8] + b"not really a PNG"
+    response = upload_files(client, [("a.png", PORTRAIT), ("b.png", damaged)])
+    assert response.status_code == 400
+    assert response.json()["detail"] == (
+        "File 2 of 2: This image couldn't be read. It may be damaged."
+    )
+    assert not list((tmp_path / "data").glob("jobs/*"))
+
+
+def test_a_second_file_of_another_type_is_refused_naming_it(client):
+    response = upload_files(client, [("a.png", PORTRAIT), ("b.txt", b"just notes")])
+    assert response.status_code == 400
+    assert response.json()["detail"].startswith("File 2 of 2: This file isn't a PDF, PNG or JPEG")
+
+
+def test_an_image_with_too_many_pixels_among_several_is_413(tmp_path):
+    with TestClient(create_app(settings(tmp_path, max_image_pixels=3_500_000))) as client:
+        response = upload_files(client, [("a.png", PORTRAIT), ("b.png", page_png(2000, 2000))])
+    assert response.status_code == 413
+    assert response.json()["detail"].startswith("File 2 of 2: This image is 2000 x 2000 pixels")

@@ -10,7 +10,6 @@
     converting: "Making MIDI…",
   };
   const NETWORK_ERROR = "Couldn't reach the server. Check your connection and try again.";
-  const ACCEPTED = /\.(pdf|png|jpe?g)$/i;
   const VENDOR = {
     osmd: "/static/vendor/opensheetmusicdisplay-2.3.1/opensheetmusicdisplay.min.js",
     midi: "/static/vendor/tonejs-midi-2.0.28/Midi.js",
@@ -25,6 +24,9 @@
   const body = document.body;
   const maxBytes = Number(body.dataset.maxUploadBytes) || 0;
   const maxMb = body.dataset.maxUploadMb;
+  const maxPages = Number(body.dataset.maxPages) || 0;
+  const limits = { maxBytes, maxMb, maxPages };
+  const Files = window.SheetFiles;
   const sections = { choose: $("choose"), progress: $("progress"), done: $("done"), failed: $("failed") };
   const input = $("file");
   const drop = $("drop");
@@ -35,6 +37,10 @@
   let lastAnnounced = "";
   // Bumped whenever the page starts over, so a late reply for an old job is ignored.
   let generation = 0;
+  // The files chosen for the next upload, in page order.
+  let chosen = [];
+  // Whether the person has moved a file, so a later pick mustn't re-sort the list.
+  let reordered = false;
 
   function show(name, focus) {
     for (const [key, section] of Object.entries(sections)) section.hidden = key !== name;
@@ -91,7 +97,8 @@
     $("notice").hidden = !text;
   }
 
-  function reset() {
+  // Start over. `keepChosen` keeps the chosen files, after an upload the server refused.
+  function reset(keepChosen = false) {
     generation += 1;
     current = null;
     stopPolling();
@@ -100,14 +107,20 @@
     midiOptions.clear();
     setHash(null);
     input.value = "";
-    $("pages-choice").value = "";
+    if (!keepChosen) {
+      chosen = [];
+      reordered = false;
+      $("pages-choice").value = "";
+    }
+    renderChosen();
     lastAnnounced = "";
     $("status").textContent = "";
     $("delete-message").textContent = "";
     $("delete-failed-message").textContent = "";
     notice("");
     show("choose");
-    input.focus();
+    if (keepChosen && chosen.length) $("chosen-heading").focus();
+    else input.focus();
   }
 
   function showProgress(stage, pages) {
@@ -675,29 +688,114 @@
     poll(jobId, generation);
   }
 
-  async function upload(file) {
-    if (!file) return;
+  const sizeText = (bytes) =>
+    bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
+
+  function fileButton(text, label, onClick, disabled) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "button secondary";
+    button.textContent = text;
+    button.setAttribute("aria-label", label);
+    button.disabled = disabled;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  // Show the chosen files; `focus` names the button to focus afterwards, as [index, action].
+  function renderChosen(focus) {
+    const list = $("chosen-list");
+    list.replaceChildren();
+    chosen.forEach((file, index) => {
+      const item = document.createElement("li");
+      const row = document.createElement("div");
+      row.className = "chosen-file";
+      const name = document.createElement("span");
+      name.className = "chosen-name";
+      name.textContent = file.name;
+      const size = document.createElement("span");
+      size.className = "chosen-size";
+      size.textContent = sizeText(file.size);
+      const up = fileButton("Up", `Move ${file.name} up`, () => moveFile(index, -1), index === 0);
+      up.dataset.action = "up";
+      const down = fileButton(
+        "Down",
+        `Move ${file.name} down`,
+        () => moveFile(index, 1),
+        index === chosen.length - 1,
+      );
+      down.dataset.action = "down";
+      const remove = fileButton("Remove", `Remove ${file.name}`, () => removeFile(index), false);
+      remove.dataset.action = "remove";
+      row.append(name, size, up, down, remove);
+      item.append(row);
+      list.append(item);
+    });
+    $("chosen").hidden = chosen.length === 0;
+    const trouble = chosen.length ? Files.problem(chosen, limits) : null;
+    $("chosen-problem").textContent = trouble || "";
+    $("convert").disabled = chosen.length === 0 || Boolean(trouble);
+    if (focus) {
+      const [index, action] = focus;
+      const item = list.children[index];
+      let target = item && item.querySelector(`[data-action="${action}"]`);
+      // At either end the button just used is disabled; its row's other one takes the focus.
+      if (target && target.disabled) target = item.querySelector('[data-action="remove"]');
+      if (target) target.focus();
+      else if (chosen.length) $("chosen-heading").focus();
+      else input.focus();
+    }
+  }
+
+  function moveFile(index, step) {
+    chosen = Files.move(chosen, index, step);
+    reordered = true;
+    const to = Math.min(Math.max(index + step, 0), chosen.length - 1);
+    renderChosen([to, step < 0 ? "up" : "down"]);
+    announce(`${chosen[to].name} is now file ${to + 1} of ${chosen.length}.`);
+  }
+
+  function removeFile(index) {
+    const [gone] = chosen.splice(index, 1);
+    renderChosen([Math.min(index, chosen.length - 1), "remove"]);
+    announce(`Removed ${gone.name}.`);
+  }
+
+  // Add files to the list, which stays sorted by name until the person moves a file; after
+  // that, new files are added at the end, sorted among themselves.
+  function choose(files) {
+    if (!files || !files.length) return;
+    chosen = reordered ? [...chosen, ...Files.byName(files)] : Files.byName([...chosen, ...files]);
+    notice("");
+    renderChosen();
+    $("chosen-heading").focus();
+    // A problem is read out by its own alert.
+    if (!Files.problem(chosen, limits)) {
+      announce(`${chosen.length} ${chosen.length === 1 ? "file" : "files"} chosen.`);
+    }
+  }
+
+  async function upload(files) {
+    if (!files.length) return;
+    const trouble = Files.problem(files, limits);
+    if (trouble) {
+      renderChosen();
+      return;
+    }
     generation += 1;
     const run = generation;
     current = null;
     stopPolling();
     notice("");
-    $("file-name").textContent = file.name;
-    if (!ACCEPTED.test(file.name) && !/^(application\/pdf|image\/(png|jpeg))$/.test(file.type)) {
-      fail("This file isn't a PDF, PNG or JPEG. Upload one of those.");
-      return;
-    }
-    if (maxBytes && file.size > maxBytes) {
-      fail(`This file is too large; the limit is ${maxMb} MB.`);
-      return;
-    }
+    $("file-name").textContent =
+      files.length === 1 ? files[0].name : `${files[0].name} and ${files.length - 1} more`;
     $("stage").textContent = "Uploading…";
     $("pages").textContent = "";
     show("progress", true);
     announce("Uploading…");
 
     const form = new FormData();
-    form.append("file", file);
+    for (const file of files) form.append("file", file);
     const pages = $("pages-choice").value.trim();
     if (pages) form.append("pages", pages);
     let response;
@@ -715,15 +813,30 @@
       if (run === generation) fail(message);
       return;
     }
+    chosen = [];
+    reordered = false;
+    renderChosen();
     setHash(job.id);
     pollFailures = 0;
     poll(job.id, run);
   }
 
-  input.addEventListener("change", () => upload(input.files[0]));
+  input.addEventListener("change", () => {
+    choose(input.files);
+    // So the same file can be chosen again after it is removed.
+    input.value = "";
+  });
+  $("convert").addEventListener("click", () => upload(chosen));
+  $("clear").addEventListener("click", () => {
+    chosen = [];
+    reordered = false;
+    renderChosen();
+    input.focus();
+  });
 
   for (const button of document.querySelectorAll(".again")) {
-    button.addEventListener("click", reset);
+    // From the failed screen, a refused upload's files are still listed to fix and send again.
+    button.addEventListener("click", () => reset(Boolean(button.closest("#failed"))));
   }
 
   for (const type of ["dragenter", "dragover"]) {
@@ -741,7 +854,7 @@
   }
   drop.addEventListener("drop", (event) => {
     const files = event.dataTransfer && event.dataTransfer.files;
-    if (files && files.length) upload(files[0]);
+    if (files && files.length) choose(files);
   });
   // A file dropped beside the drop area shouldn't make the browser navigate away to it.
   window.addEventListener("dragover", (event) => event.preventDefault());

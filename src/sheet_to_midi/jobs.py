@@ -1,6 +1,7 @@
 """Transcription jobs: each kept on disk under DATA_DIR/jobs/<id>/ and run in the background.
 
-A job's directory holds the upload, its page images (`pages/`), the recognised MusicXML
+A job's directory holds the upload (`upload`, or for several files `upload`, `upload-2`, ... in
+the order they were sent), its page images (`pages/`), the recognised MusicXML
 (`musicxml/`, with Audiveris's log), the MIDI with the joined MusicXML beside it, and
 `job.json` with its status. Recognition takes 10-30 s a page, so jobs run on a small pool of
 worker threads, never in the request.
@@ -21,7 +22,7 @@ import shutil
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from enum import StrEnum
@@ -92,6 +93,8 @@ class Job:
     finished_at: float | None = None
     # Its owner asked for it to be deleted while it was running; it goes when it stops.
     deleting: bool = False
+    # How many files were uploaded: one PDF or image, or several images, each a page.
+    uploads: int = 1
 
     @property
     def options(self) -> MidiOptions:
@@ -117,6 +120,7 @@ class Job:
             created_at=data.get("created_at"),  # type: ignore[arg-type]
             finished_at=data.get("finished_at"),  # type: ignore[arg-type]
             deleting=bool(data.get("deleting")),
+            uploads=int(data.get("uploads") or 1),  # type: ignore[call-overload]
         )
 
 
@@ -136,20 +140,25 @@ class JobStore:
 
     def create(
         self,
-        upload: bytes,
+        upload: bytes | Sequence[bytes],
         filename: str,
         options: MidiOptions,
         selected_pages: list[int] | None = None,
     ) -> Job:
+        """A new queued job for one uploaded file, or several in page order. `filename` is the
+        (first) file's name, which only names the downloads."""
+        uploads = [upload] if isinstance(upload, bytes | bytearray) else list(upload)
+        if not uploads:
+            raise ValueError("A job needs at least one file.")
         self.root.mkdir(parents=True, exist_ok=True)
         # Under the lock until job.json is written, so expire() never sees the directory
         # without it and dates it by the directory's own age.
         with self._lock:
-            return self._create(upload, filename, options, selected_pages)
+            return self._create(uploads, filename, options, selected_pages)
 
     def _create(
         self,
-        upload: bytes,
+        uploads: list[bytes],
         filename: str,
         options: MidiOptions,
         selected_pages: list[int] | None,
@@ -168,13 +177,19 @@ class JobStore:
             instrument_program=options.instrument_program,
             selected_pages=selected_pages,
             created_at=self.clock(),
+            uploads=len(uploads),
         )
         # job.json first, so a crash before the upload is written still leaves a job that the
         # next start fails as interrupted, not a directory nothing knows about.
         self.save(job)
-        (self.dir(job_id) / UPLOAD_NAME).write_bytes(upload)
+        for path, data in zip(self.uploads(job), uploads, strict=True):
+            path.write_bytes(data)
         # Never the filename: it can say whose music this is.
-        log.info("Job %s created: %d bytes", job_id, len(upload))
+        size = sum(len(data) for data in uploads)
+        if len(uploads) == 1:
+            log.info("Job %s created: %d bytes", job_id, size)
+        else:
+            log.info("Job %s created: %d bytes in %d files", job_id, size, len(uploads))
         return job
 
     def dir(self, job_id: str) -> Path:
@@ -344,7 +359,15 @@ class JobStore:
         return count
 
     def upload(self, job_id: str) -> Path:
+        """The job's (first) uploaded file."""
         return self.dir(job_id) / UPLOAD_NAME
+
+    def uploads(self, job: Job) -> list[Path]:
+        """The job's uploaded files, in page order: `upload`, then `upload-2` and on."""
+        first = self.upload(job.id)
+        return [first] + [
+            first.with_name(f"{UPLOAD_NAME}-{number}") for number in range(2, job.uploads + 1)
+        ]
 
     def page(self, job_id: str, number: int) -> Path:
         """Page `number` (from 1) as rendered for recognition. It may not exist."""
@@ -458,7 +481,7 @@ class JobRunner:
         try:
             job = store.update(job_id, status=Status.PROCESSING, stage=Stage.RENDERING)
             pages = prepare_pages(
-                store.upload(job_id).read_bytes(), work / PAGES_DIR, self.settings
+                [path.read_bytes() for path in store.uploads(job)], work / PAGES_DIR, self.settings
             )
             total = len(pages)
             store.update(job_id, stage=Stage.RECOGNISING, pages=total)

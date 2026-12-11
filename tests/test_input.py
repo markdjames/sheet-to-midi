@@ -13,8 +13,10 @@ from sheet_to_midi.input import (
     CorruptFile,
     EncryptedFile,
     FileTooLarge,
+    PdfNotAlone,
     TooManyPages,
     UnsupportedFileType,
+    check_uploads,
     detect_type,
     prepare_pages,
 )
@@ -274,3 +276,54 @@ def test_selecting_pages_the_file_does_not_have_is_refused(tmp_path, count, sele
     with pytest.raises(page_input.BadPageSelection) as raised:
         page_input.select_pages(pages, selection)
     assert str(raised.value) == message
+
+
+# Several images as the pages of one score
+
+
+def test_several_images_become_pages_in_the_order_given(tmp_path):
+    first = image_bytes(Image.new("L", (1600, 2000), 255), "PNG")
+    second = image_bytes(Image.new("L", (2000, 1600), 255), "JPEG")
+    pages = prepare_pages([first, second], tmp_path, settings())
+    assert [p.name for p in pages] == ["page-001.png", "page-002.png"]
+    sizes = []
+    for page in pages:
+        with Image.open(page) as image:
+            sizes.append(image.size)
+    assert sizes == [(1600, 2000), (2000, 1600)]
+
+
+def test_a_list_of_one_file_is_prepared_as_that_file(tmp_path):
+    pages = prepare_pages([make_pdf(2)], tmp_path, settings())
+    assert [p.name for p in pages] == ["page-001.png", "page-002.png"]
+
+
+def test_a_pdf_among_several_files_is_refused(tmp_path):
+    png = FIXTURE_PNG.read_bytes()
+    with pytest.raises(PdfNotAlone):
+        prepare_pages([png, make_pdf(1)], tmp_path, settings())
+    with pytest.raises(PdfNotAlone):
+        check_uploads([make_pdf(1), make_pdf(1)], settings())
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_damaged_image_among_several_leaves_no_pages(tmp_path):
+    good = image_bytes(Image.new("L", (1600, 2000), 255), "PNG")
+    with pytest.raises(CorruptFile, match=r"^File 3 of 3: This image couldn't be read"):
+        prepare_pages([good, good, good[:40]], tmp_path, settings())
+    assert not list(tmp_path.iterdir())
+
+
+def test_several_images_are_held_to_the_page_and_size_limits():
+    png = FIXTURE_PNG.read_bytes()
+    with pytest.raises(TooManyPages, match="That's 3 files; the limit is 2 pages."):
+        check_uploads([png] * 3, settings(max_pages=2))
+    big = png + b"\0" * (600 * 1024)
+    assert check_uploads([big], settings(max_upload_mb=1)) == ["png"]
+    with pytest.raises(FileTooLarge, match="together; the limit is 1 MB"):
+        check_uploads([big, big], settings(max_upload_mb=1))
+
+
+def test_one_file_is_checked_as_it_always_was():
+    assert check_uploads([make_pdf(2)], settings()) == ["pdf"]
+    assert check_uploads([FIXTURE_PNG.read_bytes()] * 2, settings()) == ["png", "png"]

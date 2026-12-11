@@ -1,12 +1,16 @@
-"""Turn an uploaded file (PDF, PNG or JPEG) into page images ready for recognition.
+"""Turn an upload (one PDF, or one or more PNG or JPEG images) into page images ready for
+recognition.
 
 Every page comes out as a PNG in a working directory: PDF pages rendered at 300 DPI with PDFium, and
-photos or scans decoded, turned upright, made greyscale and, when very small, scaled up.
+photos or scans decoded, turned upright, made greyscale and, when very small, scaled up. Several
+images are the pages of one score, in the order they were sent.
 """
 
 import io
 import re
 import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 
 import pypdfium2 as pdfium
@@ -69,6 +73,16 @@ class BadPageSelection(InputError):
     pass
 
 
+class PdfNotAlone(InputError):
+    pass
+
+
+PDF_ALONE = (
+    "A PDF has to be uploaded on its own. To send the pages of a score as separate files, "
+    "use PNG or JPEG images."
+)
+
+
 def detect_type(data: bytes) -> str:
     """Return "pdf", "png" or "jpeg" from the file's first bytes, ignoring its name."""
     if data.startswith(PDF_MAGIC):
@@ -103,6 +117,58 @@ def check_upload(data: bytes, settings: Settings) -> str:
         except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as e:
             raise CorruptFile("This image couldn't be read. It may be damaged.") from e
     return kind
+
+
+def check_uploads(uploads: Sequence[bytes], settings: Settings) -> list[str]:
+    """check_upload for an upload of one or more files; return their types in order.
+
+    One file is checked exactly as check_upload checks it. Several must all be images: no more
+    of them than settings.max_pages, together no larger than the upload limit, and each one
+    passing check_upload. A message about one of several files says which it is.
+    """
+    if len(uploads) == 1:
+        return [check_upload(uploads[0], settings)]
+    _check_several(uploads, settings)
+    kinds = []
+    for number, data in enumerate(uploads, start=1):
+        with _naming_file(number, len(uploads)):
+            kinds.append(check_upload(data, settings))
+    return kinds
+
+
+def check_file_count(count: int, settings: Settings) -> None:
+    """TooManyPages if an upload of `count` files has more than settings.max_pages."""
+    if count > settings.max_pages:
+        raise TooManyPages(f"That's {count} files; the limit is {settings.max_pages} pages.")
+
+
+def _check_several(uploads: Sequence[bytes], settings: Settings) -> None:
+    """The checks on several files as a whole: how many, how large together, and that none is
+    a PDF."""
+    if not uploads:
+        raise UnsupportedFileType("No file was uploaded.")
+    check_file_count(len(uploads), settings)
+    total = sum(len(data) for data in uploads)
+    if total > settings.max_upload_bytes:
+        raise FileTooLarge(
+            f"These files are {total / 1024 / 1024:.1f} MB together; the limit is "
+            f"{settings.max_upload_mb} MB."
+        )
+    kinds = []
+    for number, data in enumerate(uploads, start=1):
+        with _naming_file(number, len(uploads)):
+            kinds.append(detect_type(data))
+    if "pdf" in kinds:
+        raise PdfNotAlone(PDF_ALONE)
+
+
+@contextmanager
+def _naming_file(number: int, count: int) -> Iterator[None]:
+    """Re-raise an InputError about one of several files with which file it is in front."""
+    try:
+        yield
+    except InputError as error:
+        raise type(error)(f"File {number} of {count}: {error}") from error
 
 
 PAGE_SELECTION_MAX_LENGTH = 200
@@ -151,18 +217,43 @@ def select_pages(pages: list[Path], selection: list[int] | None) -> list[Path]:
     return [pages[number - 1] for number in selection]
 
 
-def prepare_pages(data: bytes, work_dir: Path, settings: Settings) -> list[Path]:
+def prepare_pages(data: bytes | Sequence[bytes], work_dir: Path, settings: Settings) -> list[Path]:
     """Write the upload's pages into work_dir as PNGs and return their paths in page order.
 
-    The type comes from the bytes alone, so no filename or content type is needed. On error,
-    no page images are left in work_dir.
+    `data` is one file, or a list of the files uploaded together: one of any type, or several
+    images, each of which becomes a page in the order given. The type comes from the bytes
+    alone, so no filename or content type is needed. On error, no page images are left in
+    work_dir.
     """
+    if not isinstance(data, bytes | bytearray):
+        uploads = list(data)
+        if len(uploads) != 1:
+            return _prepare_images(uploads, work_dir, settings)
+        data = uploads[0]
     _check_size(data, settings)
     kind = detect_type(data)
     work_dir.mkdir(parents=True, exist_ok=True)
     if kind == "pdf":
         return _render_pdf(data, work_dir, settings)
     return [_prepare_image(data, work_dir / page_name(1), settings)]
+
+
+def _prepare_images(uploads: list[bytes], work_dir: Path, settings: Settings) -> list[Path]:
+    """Several images, each made a page as a single image is, in the order given."""
+    _check_several(uploads, settings)
+    work_dir.mkdir(parents=True, exist_ok=True)
+    paths: list[Path] = []
+    for number, data in enumerate(uploads, start=1):
+        path = work_dir / page_name(number)
+        try:
+            with _naming_file(number, len(uploads)):
+                _prepare_image(data, path, settings)
+        except BaseException:
+            for written in [*paths, path]:
+                written.unlink(missing_ok=True)
+            raise
+        paths.append(path)
+    return paths
 
 
 def _check_size(data: bytes, settings: Settings) -> None:

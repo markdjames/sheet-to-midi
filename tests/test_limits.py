@@ -17,7 +17,15 @@ from sheet_to_midi.limits import RateLimiter, client_address
 from sheet_to_midi.omr import AudiverisEngine, FakeEngine, make_engine
 from sheet_to_midi.omr.audiveris import heap_bytes
 
-from .test_jobs import SCALE_PNG, SCALE_XML, settings, upload, upload_bytes, wait
+from .test_jobs import (
+    SCALE_PNG,
+    SCALE_XML,
+    settings,
+    upload,
+    upload_bytes,
+    upload_files,
+    wait,
+)
 from .test_omr import fake_binary, pages
 
 
@@ -183,6 +191,37 @@ def test_an_upload_that_loses_the_last_place_is_not_counted(tmp_path, monkeypatc
         assert upload(client).status_code == 503
         monkeypatch.undo()
         assert upload(client).status_code == 202
+
+
+def test_several_images_count_once_towards_the_rate_limit(tmp_path):
+    pages = [("a.png", SCALE_PNG.read_bytes()), ("b.png", SCALE_PNG.read_bytes())]
+    with app_client(tmp_path, rate_limit_per_hour=2, max_queued_jobs=10) as client:
+        assert upload_files(client, pages * 2).status_code == 202
+        assert upload_files(client, pages).status_code == 202
+        assert upload_files(client, pages).status_code == 429
+    assert len(list((tmp_path / "data" / "jobs").iterdir())) == 2
+
+
+def test_several_images_take_one_place_in_the_queue(tmp_path):
+    started = threading.Event()
+    go = threading.Event()
+
+    class Blocking(FakeEngine):
+        def recognise(self, pages, workdir):
+            started.set()
+            assert go.wait(10)
+            return super().recognise(pages, workdir)
+
+    pages = [("a.png", SCALE_PNG.read_bytes()), ("b.png", SCALE_PNG.read_bytes())]
+    with app_client(tmp_path, Blocking(SCALE_XML), max_queued_jobs=1) as client:
+        running = upload(client).json()["id"]
+        assert started.wait(10)
+        waiting = upload_files(client, pages)
+        assert waiting.status_code == 202
+        assert upload(client).status_code == 503
+        go.set()
+        assert wait(client, running)["status"] == "done"
+        assert wait(client, waiting.json()["id"])["pages"] == 2
 
 
 def test_undo_forgets_only_the_latest_upload():
