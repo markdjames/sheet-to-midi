@@ -10,7 +10,8 @@ This repo is built by the software factory (markdjames/software-factory, Repo ke
 upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► OMR engine ──► MusicXML ──► MIDI
 ```
 
-- **Input**: PyMuPDF renders PDF pages. Images (PNG, JPEG) are checked and normalised.
+- **Input**: pypdfium2 (PDFium) renders PDF pages. Not PyMuPDF, which is AGPL and would be
+  imported in-process. Images (PNG, JPEG) are checked and normalised.
 - **OMR engine**: an `OmrEngine` interface; Audiveris is the default implementation, run as a
   subprocess (`Audiveris -batch -transcribe -export -output <dir> <file>`, which writes
   `<name>.mxl`). Never modify or vendor Audiveris (AGPL); only call the binary.
