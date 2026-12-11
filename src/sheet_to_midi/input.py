@@ -1,13 +1,13 @@
 """Turn an uploaded file (PDF, PNG or JPEG) into page images ready for recognition.
 
-Every page comes out as a PNG in a working directory: PDF pages rendered at 300 DPI, and
+Every page comes out as a PNG in a working directory: PDF pages rendered at 300 DPI with PDFium, and
 photos or scans decoded, turned upright, made greyscale and, when very small, scaled up.
 """
 
 import io
 from pathlib import Path
 
-import pymupdf
+import pypdfium2 as pdfium
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from sheet_to_midi.config import Settings
@@ -87,35 +87,40 @@ def _page_name(number: int) -> str:
 
 def _render_pdf(data: bytes, work_dir: Path, max_pages: int) -> list[Path]:
     try:
-        doc = pymupdf.open(stream=data, filetype="pdf")
-    except Exception as e:
+        doc = pdfium.PdfDocument(data)
+    except pdfium.PdfiumError as e:
+        if e.err_code == pdfium.raw.FPDF_ERR_PASSWORD:
+            raise EncryptedFile(
+                "This PDF is password protected. Upload a copy without a password."
+            ) from e
         raise CorruptFile("This PDF couldn't be read. It may be damaged.") from e
-    with doc:
-        if doc.needs_pass:
-            raise EncryptedFile("This PDF is password protected. Upload a copy without a password.")
-        if doc.page_count == 0:
+    try:
+        page_count = len(doc)
+        if page_count == 0:
             raise CorruptFile("This PDF has no pages.")
-        if doc.page_count > max_pages:
-            raise TooManyPages(f"This PDF has {doc.page_count} pages; the limit is {max_pages}.")
+        if page_count > max_pages:
+            raise TooManyPages(f"This PDF has {page_count} pages; the limit is {max_pages}.")
         paths: list[Path] = []
-        for index, page in enumerate(doc):
+        for index in range(page_count):
             path = work_dir / _page_name(index + 1)
             try:
-                pixmap = page.get_pixmap(
-                    dpi=_dpi_for(page.rect), colorspace=pymupdf.csGRAY, alpha=False
-                )
-                pixmap.save(path)
+                page = doc[index]
+                width, height = page.get_size()
+                scale = _dpi_for(width, height) / 72
+                page.render(scale=scale, grayscale=True).to_pil().convert("L").save(path)
             except Exception as e:
                 for written in [*paths, path]:
                     written.unlink(missing_ok=True)
                 raise CorruptFile(f"Page {index + 1} of this PDF couldn't be rendered.") from e
             paths.append(path)
         return paths
+    finally:
+        doc.close()
 
 
-def _dpi_for(rect: pymupdf.Rect) -> int:
+def _dpi_for(width_pt: float, height_pt: float) -> int:
     """RENDER_DPI, or less if the page is so big that 300 DPI would exceed MAX_PIXELS."""
-    area_sq_inches = (rect.width / 72) * (rect.height / 72)
+    area_sq_inches = (width_pt / 72) * (height_pt / 72)
     if area_sq_inches <= 0:
         return RENDER_DPI
     max_dpi = int((MAX_PIXELS / area_sq_inches) ** 0.5)

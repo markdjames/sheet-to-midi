@@ -1,7 +1,8 @@
 import io
 from pathlib import Path
 
-import pymupdf
+import pypdf
+import pypdfium2 as pdfium
 import pytest
 from PIL import Image, ImageDraw
 
@@ -26,14 +27,15 @@ def settings(**overrides) -> Settings:
 
 
 def make_pdf(pages: int) -> bytes:
-    """A PDF of A4 pages, each showing the C major scale fixture."""
-    doc = pymupdf.open()
-    for _ in range(pages):
-        page = doc.new_page(width=595, height=842)
-        page.insert_image(pymupdf.Rect(36, 36, 559, 106), filename=str(FIXTURE_PNG))
-    data = doc.tobytes()
-    doc.close()
-    return data
+    """A PDF of A4 pages at 300 DPI, each showing the C major scale fixture."""
+    page = Image.new("L", (2480, 3508), 255)
+    with Image.open(FIXTURE_PNG) as scale:
+        page.paste(scale.convert("L"), (0, 150))
+    buffer = io.BytesIO()
+    page.save(
+        buffer, format="PDF", save_all=True, append_images=[page] * (pages - 1), resolution=300
+    )
+    return buffer.getvalue()
 
 
 def image_bytes(image: Image.Image, fmt: str, **save_args) -> bytes:
@@ -175,26 +177,36 @@ def test_image_with_too_many_pixels_is_refused_before_decoding(tmp_path, monkeyp
 
 
 def test_password_protected_pdf_is_rejected(tmp_path):
-    doc = pymupdf.open()
-    doc.new_page()
-    data = doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw="secret")
-    doc.close()
+    writer = pypdf.PdfWriter(clone_from=io.BytesIO(make_pdf(1)))
+    writer.encrypt(user_password="secret", owner_password="owner", algorithm="RC4-128")
+    buffer = io.BytesIO()
+    writer.write(buffer)
+    data = buffer.getvalue()
     with pytest.raises(EncryptedFile, match="password"):
         prepare_pages(data, tmp_path, settings())
 
 
 def test_a_page_that_fails_to_render_leaves_no_pages_behind(tmp_path, monkeypatch):
     calls = 0
-    real_save = pymupdf.Pixmap.save
+    real_render = pdfium.PdfPage.render
 
-    def save_then_fail(self, *args, **kwargs):
+    def render_then_fail(self, *args, **kwargs):
         nonlocal calls
         calls += 1
         if calls == 2:
             raise RuntimeError("render failed")
-        return real_save(self, *args, **kwargs)
+        return real_render(self, *args, **kwargs)
 
-    monkeypatch.setattr(pymupdf.Pixmap, "save", save_then_fail)
+    monkeypatch.setattr(pdfium.PdfPage, "render", render_then_fail)
     with pytest.raises(CorruptFile, match="Page 2"):
         prepare_pages(make_pdf(3), tmp_path, settings())
     assert list(tmp_path.glob("*.png")) == []
+
+
+def test_huge_pdf_page_is_rendered_under_the_pixel_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(page_input, "MAX_PIXELS", 1_000_000)
+    pages = prepare_pages(make_pdf(1), tmp_path, settings())
+
+    with Image.open(pages[0]) as page:
+        assert page.width * page.height <= 1_000_000
+        assert page.width / page.height == pytest.approx(2480 / 3508, rel=0.01)
