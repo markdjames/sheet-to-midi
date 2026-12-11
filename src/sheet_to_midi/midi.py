@@ -5,7 +5,7 @@ import math
 from dataclasses import dataclass
 from pathlib import Path
 
-from music21 import converter, instrument, layout, note, stream, tempo
+from music21 import bar, converter, instrument, layout, note, repeat, stream, tempo
 
 MERGED_MUSICXML = "score.musicxml"
 DEFAULT_TEMPO_BPM = 100
@@ -113,7 +113,7 @@ def to_midi(
             merged.unlink(missing_ok=True)
         raise ConversionFailed(UNREADABLE) from error
     try:
-        score.write("midi", fp=out)
+        _write_midi(score, out)
     except Exception as error:
         if merged is not None:
             merged.unlink(missing_ok=True)
@@ -293,6 +293,29 @@ def _apply_instruments(score: stream.Score, program: int | None) -> None:
         for found in list(part.recurse().getElementsByClass(instrument.Instrument)):
             found.activeSite.remove(found)
         part.insert(0, _pitched(program))
+
+
+def _write_midi(score: stream.Score, out: Path) -> None:
+    """Write `score` as MIDI, playing it straight through if its repeats can't be expanded.
+
+    music21 expands repeats before writing MIDI and gives up on any it can't resolve, such as
+    a start repeat or a D.S. whose other half is on a page that wasn't uploaded or recognised.
+    """
+    try:
+        score.write("midi", fp=out)
+    except repeat.ExpanderException:
+        _remove_repeats(score)
+        score.write("midi", fp=out)
+
+
+def _remove_repeats(score: stream.Score) -> None:
+    for measure in list(score.recurse().getElementsByClass(stream.Measure)):
+        if isinstance(measure.leftBarline, bar.Repeat):
+            measure.leftBarline = bar.Barline(measure.leftBarline.type)
+        if isinstance(measure.rightBarline, bar.Repeat):
+            measure.rightBarline = bar.Barline(measure.rightBarline.type)
+    for expression in list(score.recurse().getElementsByClass(repeat.RepeatExpression)):
+        expression.activeSite.remove(expression)
 
 
 def _pitched(program: int) -> instrument.Instrument:
