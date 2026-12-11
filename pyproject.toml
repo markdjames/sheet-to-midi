@@ -6,6 +6,8 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
+    "pillow>=13.0.0",
+    "pymupdf>=2.2",
     "uvicorn[standard]>=0.32",
 ]
 
