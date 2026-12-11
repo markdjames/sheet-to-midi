@@ -20,8 +20,14 @@ from enum import StrEnum
 from pathlib import Path
 
 from sheet_to_midi.config import Settings
-from sheet_to_midi.input import InputError, page_name, prepare_pages
-from sheet_to_midi.midi import MERGED_MUSICXML, ConversionFailed, MidiOptions, to_midi
+from sheet_to_midi.input import InputError, page_name, prepare_pages, select_pages
+from sheet_to_midi.midi import (
+    MERGED_MUSICXML,
+    ConversionFailed,
+    MidiOptions,
+    score_tempo_bpm,
+    to_midi,
+)
 from sheet_to_midi.omr import OmrEngine, RecognitionFailed
 
 log = logging.getLogger(__name__)
@@ -31,6 +37,7 @@ UPLOAD_NAME = "upload"
 PAGES_DIR = "pages"
 MUSICXML_DIR = "musicxml"
 MIDI_NAME = "score.mid"
+MAX_REMAKES = 2
 
 INTERRUPTED = "Interrupted, please retry."
 UNAVAILABLE = "Music recognition isn't available on this server right now. Please try later."
@@ -63,6 +70,10 @@ class Job:
     pages: int | None = None
     tempo_bpm: float | None = None
     instrument_program: int | None = None
+    # The pages to recognise, counting from 1; None for all of them.
+    selected_pages: list[int] | None = None
+    # The tempo the recognised score starts at, which `tempo_bpm` overrides in the MIDI.
+    score_tempo_bpm: float | None = None
 
     @property
     def options(self) -> MidiOptions:
@@ -83,6 +94,8 @@ class Job:
             pages=data.get("pages"),  # type: ignore[arg-type]
             tempo_bpm=data.get("tempo_bpm"),  # type: ignore[arg-type]
             instrument_program=data.get("instrument_program"),  # type: ignore[arg-type]
+            selected_pages=data.get("selected_pages"),  # type: ignore[arg-type]
+            score_tempo_bpm=data.get("score_tempo_bpm"),  # type: ignore[arg-type]
         )
 
 
@@ -92,8 +105,17 @@ class JobStore:
     def __init__(self, root: Path) -> None:
         self.root = root
         self._lock = threading.RLock()
+        # Remakes refuse rather than wait, so they never hold the request threads: one at a
+        # time per job, and at most MAX_REMAKES at once.
+        self._remaking: set[str] = set()
 
-    def create(self, upload: bytes, filename: str, options: MidiOptions) -> Job:
+    def create(
+        self,
+        upload: bytes,
+        filename: str,
+        options: MidiOptions,
+        selected_pages: list[int] | None = None,
+    ) -> Job:
         self.root.mkdir(parents=True, exist_ok=True)
         while True:
             job_id = secrets.token_urlsafe(16)
@@ -107,6 +129,7 @@ class JobStore:
             filename=filename,
             tempo_bpm=options.tempo_bpm,
             instrument_program=options.instrument_program,
+            selected_pages=selected_pages,
         )
         # job.json first, so a crash before the upload is written still leaves a job that the
         # next start fails as interrupted, not a directory nothing knows about.
@@ -179,6 +202,42 @@ class JobStore:
     def musicxml(self, job_id: str) -> Path:
         return self.dir(job_id) / MERGED_MUSICXML
 
+    def remake_midi(self, job_id: str, options: MidiOptions) -> Job:
+        """Write a finished job's MIDI again from its joined MusicXML, with other options.
+
+        No recognition runs and the MusicXML is left as it is. Raises KeyError for an unknown
+        job, NotFinished for one that isn't done, Busy if it or too many others are being
+        remade, and ConversionFailed if the MIDI can't be made, in which case the MIDI from
+        before is kept.
+        """
+        self.dir(job_id)  # KeyError for an ID that can't be a job's
+        with self._lock:
+            if job_id in self._remaking or len(self._remaking) >= MAX_REMAKES:
+                raise Busy(job_id)
+            self._remaking.add(job_id)
+        try:
+            return self._remake_midi(job_id, options)
+        finally:
+            with self._lock:
+                self._remaking.discard(job_id)
+
+    def _remake_midi(self, job_id: str, options: MidiOptions) -> Job:
+        job = self.get(job_id)
+        if job.status != Status.DONE:
+            raise NotFinished(job_id)
+        handle, temp = tempfile.mkstemp(dir=self.dir(job_id), prefix=".score-", suffix=".mid")
+        os.close(handle)
+        try:
+            to_midi([self.musicxml(job_id)], Path(temp), options, write_musicxml=False)
+            os.replace(temp, self.midi(job_id))
+        finally:
+            Path(temp).unlink(missing_ok=True)
+        return self.update(
+            job_id,
+            tempo_bpm=options.tempo_bpm,
+            instrument_program=options.instrument_program,
+        )
+
 
 class JobRunner:
     """Runs queued jobs on at most `settings.max_concurrent_jobs` threads.
@@ -212,6 +271,7 @@ class JobRunner:
                 store.upload(job_id).read_bytes(), work / PAGES_DIR, self.settings
             )
             store.update(job_id, stage=Stage.RECOGNISING, pages=len(pages))
+            pages = select_pages(pages, job.selected_pages)
             try:
                 engine = self._engine()
             except ValueError as error:
@@ -220,6 +280,7 @@ class JobRunner:
             musicxml = engine.recognise(pages, work / MUSICXML_DIR)
             store.update(job_id, stage=Stage.CONVERTING)
             to_midi(musicxml, store.midi(job_id), job.options)
+            score_tempo = score_tempo_bpm(store.musicxml(job_id))
         except (InputError, ConversionFailed, _Failed) as error:
             log.info("Job %s failed: %s", job_id, error, exc_info=error.__cause__ is not None)
             self._fail(job_id, str(error))
@@ -230,13 +291,23 @@ class JobRunner:
             log.exception("Job %s failed unexpectedly", job_id)
             self._fail(job_id, UNEXPECTED)
         else:
-            store.update(job_id, status=Status.DONE, stage=None, error=None)
+            store.update(
+                job_id, status=Status.DONE, stage=None, error=None, score_tempo_bpm=score_tempo
+            )
 
     def _fail(self, job_id: str, message: str) -> None:
         try:
             self.store.update(job_id, status=Status.FAILED, error=message)
         except Exception:
             log.exception("Couldn't record the failure of job %s", job_id)
+
+
+class Busy(Exception):
+    """This job's MIDI, or too many others, are being made again right now."""
+
+
+class NotFinished(Exception):
+    """The job hasn't finished, so it has no MIDI to make again."""
 
 
 class _Failed(Exception):

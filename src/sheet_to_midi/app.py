@@ -1,5 +1,6 @@
 """FastAPI application factory."""
 
+import json
 import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -7,21 +8,28 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sheet_to_midi.config import Settings
-from sheet_to_midi.input import FileTooLarge, InputError, check_upload
-from sheet_to_midi.jobs import Job, JobRunner, JobStore, Status
-from sheet_to_midi.midi import MidiOptions
+from sheet_to_midi.input import FileTooLarge, InputError, check_upload, parse_page_selection
+from sheet_to_midi.jobs import Busy, Job, JobRunner, JobStore, NotFinished, Status
+from sheet_to_midi.midi import (
+    INSTRUMENT_CHOICES,
+    TEMPO_CHOICE_MAX_BPM,
+    TEMPO_CHOICE_MIN_BPM,
+    ConversionFailed,
+    MidiOptions,
+)
 from sheet_to_midi.omr import OmrEngine, make_engine
 
 STATIC_DIR = Path(__file__).parent / "static"
 READ_CHUNK = 1024 * 1024
-# Room for the multipart boundaries, headers and the two small option fields.
+# Room for the multipart boundaries, headers and the three small option fields.
 MULTIPART_OVERHEAD = 64 * 1024
 DOWNLOAD_STEM_MAX = 80
 MIDI_TYPE = "audio/midi"
@@ -31,6 +39,23 @@ PAGE_NUMBER = re.compile(r"[1-9][0-9]{0,3}")
 NOT_FOUND = "There is no job with this ID."
 NOT_READY = "This job hasn't finished yet."
 NO_PAGE = "This job has no such page."
+BUSY = "The MIDI is already being updated. Try again in a moment."
+# The body of POST /api/jobs/{id}/midi is two numbers.
+MIDI_OPTIONS_MAX_BYTES = 4096
+MIDI_OPTION_NAMES = frozenset({"tempo_bpm", "instrument_program"})
+MIDI_OPTIONS_SHAPE = (
+    'Send a JSON object such as {"tempo_bpm": 90, "instrument_program": 0}; '
+    "null keeps the score's own."
+)
+TEMPO_CHOICE = (
+    f"Tempo must be a number of beats a minute from {TEMPO_CHOICE_MIN_BPM} "
+    f"to {TEMPO_CHOICE_MAX_BPM}, or null to keep the score's own."
+)
+INSTRUMENT_CHOICE = (
+    "Instrument must be one of the General MIDI programs "
+    + ", ".join(str(program) for program in sorted(INSTRUMENT_CHOICES))
+    + ", or null to keep the score's own."
+)
 
 
 def create_app(settings: Settings | None = None, engine: OmrEngine | None = None) -> FastAPI:
@@ -75,8 +100,13 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
         file: Annotated[UploadFile, File()],
         tempo_bpm: Annotated[str | None, Form()] = None,
         instrument_program: Annotated[str | None, Form()] = None,
+        pages: Annotated[str | None, Form()] = None,
     ) -> dict[str, str]:
         options = _options(tempo_bpm, instrument_program)
+        try:
+            selected_pages = parse_page_selection(pages, settings.max_pages)
+        except InputError as error:
+            raise HTTPException(400, str(error)) from error
         data = _read_capped(file, settings)
         try:
             check_upload(data, settings)
@@ -84,27 +114,31 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
             raise HTTPException(413, str(error)) from error
         except InputError as error:
             raise HTTPException(400, str(error)) from error
-        job = store.create(data, file.filename or "", options)
+        job = store.create(data, file.filename or "", options, selected_pages)
         runner.submit(job.id)
         return {"id": job.id, "status": job.status}
 
     @app.get("/api/jobs/{job_id}")
     def get_job(job_id: str) -> dict[str, object]:
-        job = _job(store, job_id)
-        downloads = None
-        if job.status == Status.DONE:
-            downloads = {
-                "midi": f"/api/jobs/{job.id}/score.mid",
-                "musicxml": f"/api/jobs/{job.id}/score.musicxml",
-            }
-        return {
-            "id": job.id,
-            "status": job.status,
-            "stage": job.stage,
-            "error": job.error,
-            "pages": job.pages,
-            "downloads": downloads,
-        }
+        return _describe(_job(store, job_id))
+
+    @app.post("/api/jobs/{job_id}/midi")
+    async def remake_midi(job_id: str, request: Request) -> dict[str, object]:
+        """Make a finished job's MIDI again with another tempo or instrument, from its MusicXML."""
+        _job(store, job_id)
+        body = _json_body(await _read_small(request, MIDI_OPTIONS_MAX_BYTES))
+        options = _midi_choice(body)
+        try:
+            job = await run_in_threadpool(store.remake_midi, job_id, options)
+        except KeyError:
+            raise HTTPException(404, NOT_FOUND) from None
+        except NotFinished:
+            raise HTTPException(409, NOT_READY) from None
+        except Busy:
+            raise HTTPException(429, BUSY, headers={"Retry-After": "2"}) from None
+        except ConversionFailed as error:
+            raise HTTPException(422, str(error)) from error
+        return _describe(job)
 
     @app.get("/api/jobs/{job_id}/pages/{number}.png")
     def page_image(job_id: str, number: str) -> FileResponse:
@@ -202,7 +236,75 @@ def _download(path: Path, media_type: str, uploaded: str, suffix: str) -> FileRe
     full = download_name(uploaded, suffix, ascii_only=False)
     if full != plain:
         disposition += f"; filename*=UTF-8''{quote(full, safe='')}"
-    return FileResponse(path, media_type=media_type, headers={"Content-Disposition": disposition})
+    # The MIDI is made again when its options change, so a cached copy may be out of date.
+    return FileResponse(
+        path,
+        media_type=media_type,
+        headers={"Content-Disposition": disposition, "Cache-Control": "no-cache"},
+    )
+
+
+def _describe(job: Job) -> dict[str, object]:
+    downloads = None
+    if job.status == Status.DONE:
+        downloads = {
+            "midi": f"/api/jobs/{job.id}/score.mid",
+            "musicxml": f"/api/jobs/{job.id}/score.musicxml",
+        }
+    return {
+        "id": job.id,
+        "status": job.status,
+        "stage": job.stage,
+        "error": job.error,
+        "pages": job.pages,
+        "selected_pages": job.selected_pages,
+        "score_tempo_bpm": job.score_tempo_bpm,
+        "options": {"tempo_bpm": job.tempo_bpm, "instrument_program": job.instrument_program},
+        "downloads": downloads,
+    }
+
+
+async def _read_small(request: Request, limit: int) -> bytes:
+    """The request body, refused with 413 once it passes `limit` bytes."""
+    length = request.headers.get("content-length")
+    if length is not None and length.isdigit() and int(length) > limit:
+        raise HTTPException(413, MIDI_OPTIONS_SHAPE)
+    data = bytearray()
+    async for chunk in request.stream():
+        data += chunk
+        if len(data) > limit:
+            raise HTTPException(413, MIDI_OPTIONS_SHAPE)
+    return bytes(data)
+
+
+def _json_body(data: bytes) -> object:
+    try:
+        return json.loads(data)
+    except ValueError:
+        raise HTTPException(400, MIDI_OPTIONS_SHAPE) from None
+
+
+def _midi_choice(body: object) -> MidiOptions:
+    """The options POST /api/jobs/{id}/midi asks for, held to what the result page offers."""
+    if not isinstance(body, dict) or not set(body) <= MIDI_OPTION_NAMES:
+        raise HTTPException(400, MIDI_OPTIONS_SHAPE)
+    bpm = body.get("tempo_bpm")
+    if bpm is not None and (
+        isinstance(bpm, bool)
+        or not isinstance(bpm, int | float)
+        or not TEMPO_CHOICE_MIN_BPM <= bpm <= TEMPO_CHOICE_MAX_BPM
+    ):
+        raise HTTPException(400, TEMPO_CHOICE)
+    program = body.get("instrument_program")
+    if program is not None and (
+        isinstance(program, bool)
+        or not isinstance(program, int)
+        or program not in INSTRUMENT_CHOICES
+    ):
+        raise HTTPException(400, INSTRUMENT_CHOICE)
+    return MidiOptions(
+        tempo_bpm=float(bpm) if bpm is not None else None, instrument_program=program
+    )
 
 
 def _options(tempo_bpm: str | None, instrument_program: str | None) -> MidiOptions:

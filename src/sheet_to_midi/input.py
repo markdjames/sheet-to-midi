@@ -5,6 +5,7 @@ photos or scans decoded, turned upright, made greyscale and, when very small, sc
 """
 
 import io
+import re
 import threading
 from pathlib import Path
 
@@ -57,6 +58,10 @@ class EncryptedFile(CorruptFile):
     pass
 
 
+class BadPageSelection(InputError):
+    pass
+
+
 def detect_type(data: bytes) -> str:
     """Return "pdf", "png" or "jpeg" from the file's first bytes, ignoring its name."""
     if data.startswith(PDF_MAGIC):
@@ -91,6 +96,52 @@ def check_upload(data: bytes, settings: Settings) -> str:
         except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as e:
             raise CorruptFile("This image couldn't be read. It may be damaged.") from e
     return kind
+
+
+PAGE_SELECTION_MAX_LENGTH = 200
+_PAGE_ITEM = re.compile(r"([0-9]+)(?:-([0-9]+))?")
+PAGE_SELECTION_FORMAT = "Pages should look like 1-3,5: page numbers or ranges, separated by commas."
+
+
+def parse_page_selection(text: str | None, max_pages: int) -> list[int] | None:
+    """The pages a selection such as "1-3,5" names, in order without repeats; None if blank.
+
+    Raises BadPageSelection if it is malformed or names a page past `max_pages`, which no
+    upload can have. Whether the upload has the pages is checked once it is rendered
+    (select_pages).
+    """
+    if text is None or not text.strip():
+        return None
+    if len(text) > PAGE_SELECTION_MAX_LENGTH:
+        raise BadPageSelection(PAGE_SELECTION_FORMAT)
+    chosen: set[int] = set()
+    for item in text.split(","):
+        match = _PAGE_ITEM.fullmatch(item.strip())
+        if match is None:
+            raise BadPageSelection(PAGE_SELECTION_FORMAT)
+        first = int(match.group(1))
+        last = int(match.group(2)) if match.group(2) is not None else first
+        if first < 1 or last < first:
+            raise BadPageSelection(
+                f"{item.strip()} isn't a range of pages. Pages count from 1, smallest first."
+            )
+        if last > max_pages:
+            raise BadPageSelection(
+                f"Page {last} is past the limit of {max_pages} pages, so it can't be in this file."
+            )
+        chosen.update(range(first, last + 1))
+    return sorted(chosen)
+
+
+def select_pages(pages: list[Path], selection: list[int] | None) -> list[Path]:
+    """The rendered pages a selection names (all of them for None), or BadPageSelection."""
+    if selection is None:
+        return list(pages)
+    missing = [number for number in selection if number > len(pages)]
+    if missing:
+        count = f"{len(pages)} page" + ("" if len(pages) == 1 else "s")
+        raise BadPageSelection(f"This file has {count}, so page {missing[0]} isn't in it.")
+    return [pages[number - 1] for number in selection]
 
 
 def prepare_pages(data: bytes, work_dir: Path, settings: Settings) -> list[Path]:

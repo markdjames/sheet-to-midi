@@ -27,6 +27,13 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   `MidiOptions` can override the tempo (default: the score's own, else 100 bpm) and set one
   General MIDI program for every part (default: each part's own, else piano). Unreadable input
   or a score with no notes raises `ConversionFailed`, whose message is safe to show the user.
+  `POST /api/jobs/{id}/midi` remakes a finished job's MIDI from its joined `score.musicxml`
+  with another tempo (20–300) or instrument (`INSTRUMENT_CHOICES`), writing the MIDI only
+  (`to_midi(..., write_musicxml=False)`), so the MusicXML stays as recognised.
+- **Page selection**: the optional `pages` form field (`1-3,5`) is parsed in the request
+  (`parse_page_selection`, malformed or past `MAX_PAGES` is a 400) and checked against the
+  rendered page count in the job (`select_pages`). Every page is still rendered, for the
+  preview; only the selected ones reach the engine.
 - **Jobs** (`jobs.py`): `JobStore` keeps each job in `DATA_DIR/jobs/<id>/` (the upload,
   `pages/`, `musicxml/`, `score.mid`, `score.musicxml` and `job.json`, replaced atomically);
   IDs are `secrets.token_urlsafe(16)` and anything else is a 404 before a path is built.

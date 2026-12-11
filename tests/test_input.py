@@ -224,3 +224,55 @@ def test_pdfium_is_only_called_under_its_lock(tmp_path, monkeypatch):
     page_input.check_upload(make_pdf(1), settings())
     prepare_pages(make_pdf(1), tmp_path, settings())
     assert held == [True, True]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1-3,5", [1, 2, 3, 5]),
+        (" 2 , 1 ", [1, 2]),
+        ("4-4", [4]),
+        ("1-3,2-4", [1, 2, 3, 4]),
+        ("20", [20]),
+        ("", None),
+        ("   ", None),
+        (None, None),
+    ],
+)
+def test_page_selections_are_parsed(text, expected):
+    assert page_input.parse_page_selection(text, 20) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["one", "1-", "-2", "1,,2", ",1", "1-2-3", "1.5", "1 2", "1;2", "3-1", "0", "0-2", "1" * 300],
+)
+def test_malformed_page_selections_are_refused(text):
+    with pytest.raises(page_input.BadPageSelection):
+        page_input.parse_page_selection(text, 20)
+
+
+@pytest.mark.parametrize("text", ["21", "1-21", "1,99999999999999999999"])
+def test_page_selections_past_the_page_limit_are_refused(text):
+    with pytest.raises(page_input.BadPageSelection, match="limit of 20 pages"):
+        page_input.parse_page_selection(text, 20)
+
+
+def test_selected_pages_are_picked_from_the_rendered_ones(tmp_path):
+    pages = [tmp_path / f"page-{n}.png" for n in (1, 2, 3)]
+    assert page_input.select_pages(pages, None) == pages
+    assert page_input.select_pages(pages, [1, 3]) == [pages[0], pages[2]]
+
+
+@pytest.mark.parametrize(
+    ("count", "selection", "message"),
+    [
+        (3, [2, 4, 5], "This file has 3 pages, so page 4 isn't in it."),
+        (1, [2], "This file has 1 page, so page 2 isn't in it."),
+    ],
+)
+def test_selecting_pages_the_file_does_not_have_is_refused(tmp_path, count, selection, message):
+    pages = [tmp_path / f"page-{n}.png" for n in range(1, count + 1)]
+    with pytest.raises(page_input.BadPageSelection) as raised:
+        page_input.select_pages(pages, selection)
+    assert str(raised.value) == message

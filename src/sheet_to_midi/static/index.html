@@ -14,6 +14,13 @@
 
       <section id="choose" aria-labelledby="choose-heading">
         <h2 id="choose-heading" class="visually-hidden">Choose a file</h2>
+        <p class="field pages-field">
+          <label for="pages-choice">Pages <span class="optional">(optional)</span></label>
+          <input id="pages-choice" name="pages" type="text" inputmode="numeric" autocomplete="off"
+                 spellcheck="false" maxlength="200" placeholder="All" aria-describedby="pages-hint">
+          <span id="pages-hint" class="hint">Only for a PDF: which pages to convert, for example
+            1-3,5. Leave it blank for every page. Set this before you choose the file.</span>
+        </p>
         <div id="drop" class="drop">
           <p class="drop-title">Drop a file here</p>
           <p>or</p>
@@ -57,6 +64,30 @@
 
         <section class="listen" aria-labelledby="listen-heading">
           <h3 id="listen-heading">Listen</h3>
+          <div class="midi-options" role="group" aria-labelledby="midi-options-heading">
+            <h4 id="midi-options-heading" class="visually-hidden">Change the MIDI</h4>
+            <p class="field">
+              <label for="tempo">Tempo (beats a minute)</label>
+              <input id="tempo" type="number" min="20" max="300" step="1" inputmode="numeric"
+                     aria-describedby="tempo-hint">
+              <span id="tempo-hint" class="hint">From 20 to 300.</span>
+            </p>
+            <p class="field">
+              <label for="instrument">Instrument</label>
+              <select id="instrument">
+                <option value="">Keep original</option>
+                <option value="0">Piano</option>
+                <option value="48">Strings</option>
+                <option value="73">Flute</option>
+                <option value="71">Clarinet</option>
+                <option value="56">Trumpet</option>
+                <option value="24">Guitar</option>
+                <option value="19">Organ</option>
+                <option value="52">Choir aahs</option>
+              </select>
+            </p>
+          </div>
+          <p id="options-message" class="player-message" role="status"></p>
           <div class="player">
             <button type="button" id="play" class="button" disabled>Play</button>
             <button type="button" id="stop" class="button secondary" disabled>Stop</button>
