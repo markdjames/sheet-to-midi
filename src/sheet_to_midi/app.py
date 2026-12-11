@@ -12,12 +12,14 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from PIL import Image
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sheet_to_midi.config import Settings
 from sheet_to_midi.input import FileTooLarge, InputError, check_upload, parse_page_selection
 from sheet_to_midi.jobs import Busy, Job, JobRunner, JobStore, NotFinished, Status
+from sheet_to_midi.limits import RateLimiter, client_address
 from sheet_to_midi.midi import (
     INSTRUMENT_CHOICES,
     TEMPO_CHOICE_MAX_BPM,
@@ -40,6 +42,9 @@ NOT_FOUND = "There is no job with this ID."
 NOT_READY = "This job hasn't finished yet."
 NO_PAGE = "This job has no such page."
 BUSY = "The MIDI is already being updated. Try again in a moment."
+QUEUE_FULL = "Busy, please try again in a few minutes."
+# The key under which UploadGate leaves the client it counted, in the request's state.
+RATE_CLIENT = "rate_limited_client"
 # The body of POST /api/jobs/{id}/midi is two numbers.
 MIDI_OPTIONS_MAX_BYTES = 4096
 MIDI_OPTION_NAMES = frozenset({"tempo_bpm", "instrument_program"})
@@ -61,6 +66,8 @@ INSTRUMENT_CHOICE = (
 def create_app(settings: Settings | None = None, engine: OmrEngine | None = None) -> FastAPI:
     """The app. `engine` replaces the one `settings` names, for tests (FakeEngine, say)."""
     settings = settings or Settings.from_env()
+    # Pillow's guard is process-wide; one app runs per process.
+    Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
     store = JobStore(settings.data_dir / "jobs")
     runner = JobRunner(
         store, settings, lambda: engine if engine is not None else make_engine(settings)
@@ -79,6 +86,15 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
         max_bytes=settings.max_upload_bytes + MULTIPART_OVERHEAD,
         message=_too_large(settings),
     )
+    limiter = RateLimiter(settings.rate_limit_per_hour)
+    # Added last, so it runs first: a refused upload is answered before any of it is read.
+    app.add_middleware(
+        UploadGate,
+        path="/api/jobs",
+        runner=runner,
+        limiter=limiter,
+        trust_proxy=settings.trust_proxy,
+    )
     app.state.settings = settings
     app.state.jobs = store
     page = index_page(settings)
@@ -95,8 +111,14 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
     def health() -> dict[str, object]:
         return {"status": "ok", "audiveris": settings.audiveris_bin is not None}
 
+    @app.get("/api/config")
+    def config() -> dict[str, object]:
+        """This deployment's limits, as the upload page shows them."""
+        return public_limits(settings)
+
     @app.post("/api/jobs", status_code=202)
     def create_job(
+        request: Request,
         file: Annotated[UploadFile, File()],
         tempo_bpm: Annotated[str | None, Form()] = None,
         instrument_program: Annotated[str | None, Form()] = None,
@@ -114,8 +136,20 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
             raise HTTPException(413, str(error)) from error
         except InputError as error:
             raise HTTPException(400, str(error)) from error
-        job = store.create(data, file.filename or "", options, selected_pages)
-        runner.submit(job.id)
+        # The gate turned this away if the queue was already full; another upload may have
+        # taken the last place since.
+        if not runner.reserve():
+            # The gate counted this upload; a 503 doesn't count.
+            client = request.scope.get("state", {}).get(RATE_CLIENT)
+            if client is not None:
+                limiter.undo(client)
+            raise HTTPException(503, QUEUE_FULL)
+        try:
+            job = store.create(data, file.filename or "", options, selected_pages)
+            runner.submit(job.id)
+        except BaseException:
+            runner.release()
+            raise
         return {"id": job.id, "status": job.status}
 
     @app.get("/api/jobs/{job_id}")
@@ -162,6 +196,18 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
         return _download(store.musicxml(job.id), MUSICXML_TYPE, job.filename, ".musicxml")
 
     return app
+
+
+def public_limits(settings: Settings) -> dict[str, object]:
+    return {
+        "max_upload_mb": settings.max_upload_mb,
+        "max_upload_bytes": settings.max_upload_bytes,
+        "max_pages": settings.max_pages,
+        "max_image_pixels": settings.max_image_pixels,
+        "max_page_inches": settings.max_page_inches,
+        "rate_limit_per_hour": settings.rate_limit_per_hour,
+        "max_queued_jobs": settings.max_queued_jobs,
+    }
 
 
 def index_page(settings: Settings) -> str:
@@ -211,6 +257,62 @@ class UploadLimit:
             return event
 
         await self.app(scope, limited, send)
+
+
+class UploadGate:
+    """Turn away a POST to `path` before its body is read: 503 while the job queue is full,
+    and 429 once its client has made `limiter.limit` uploads in the last hour.
+
+    Every upload let through counts, even one refused later as too large or unreadable, since
+    those cost the server too. One turned away here doesn't.
+    """
+
+    def __init__(
+        self,
+        app: ASGIApp,
+        path: str,
+        runner: JobRunner,
+        limiter: RateLimiter,
+        trust_proxy: bool,
+    ) -> None:
+        self.app = app
+        self.path = path
+        self.runner = runner
+        self.limiter = limiter
+        self.trust_proxy = trust_proxy
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or scope["method"] != "POST" or scope["path"] != self.path:
+            await self.app(scope, receive, send)
+            return
+        if self.runner.is_full():
+            response = JSONResponse({"detail": QUEUE_FULL}, status_code=503)
+            await response(scope, receive, send)
+            return
+        peer = scope.get("client")
+        client = client_address(
+            peer[0] if peer else None,
+            Headers(scope=scope).getlist("x-forwarded-for"),
+            self.trust_proxy,
+        )
+        wait_s = self.limiter.hit(client)
+        if wait_s is not None:
+            response = JSONResponse(
+                {"detail": _rate_limited(self.limiter.limit, wait_s)},
+                status_code=429,
+                headers={"Retry-After": str(wait_s)},
+            )
+            await response(scope, receive, send)
+            return
+        scope.setdefault("state", {})[RATE_CLIENT] = client
+        await self.app(scope, receive, send)
+
+
+def _rate_limited(limit: int, wait_s: int) -> str:
+    minutes = max(1, -(-wait_s // 60))
+    when = "a minute" if minutes == 1 else f"{minutes} minutes"
+    uploads = "upload" if limit == 1 else "uploads"
+    return f"You've reached the limit of {limit} {uploads} an hour. Please try again in {when}."
 
 
 def download_name(uploaded: str, suffix: str, *, ascii_only: bool = True) -> str:

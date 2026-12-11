@@ -1,5 +1,6 @@
 import io
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -457,9 +458,10 @@ def test_a_file_whose_header_is_unreadable_is_refused_in_the_request(client, dat
     assert "couldn't be read" in response.json()["detail"]
 
 
-def test_an_image_with_too_many_pixels_is_refused_in_the_request(client, monkeypatch):
-    monkeypatch.setattr("sheet_to_midi.input.MAX_PIXELS", 100)
-    response = upload(client)
+def test_an_image_with_too_many_pixels_is_refused_in_the_request(tmp_path):
+    app = create_app(settings(tmp_path, max_image_pixels=100), engine=FakeEngine(SCALE_XML))
+    with TestClient(app) as client:
+        response = upload(client)
     assert response.status_code == 413
     assert "pixels" in response.json()["detail"]
 
@@ -670,5 +672,8 @@ def test_end_to_end_with_audiveris(tmp_path):
         assert job["status"] == "done", job
         midi = client.get(job["downloads"]["midi"])
     assert midi.status_code == 200
+    # The JVM took the heap cap: the launcher's own -Xmx8G would otherwise win.
+    log = next((tmp_path / "data" / "jobs").glob("*/musicxml/audiveris.log")).read_text()
+    assert re.search(r"^Picked up _JAVA_OPTIONS: .*-Xmx1g$", log, re.MULTILINE), log
     (tmp_path / "got.mid").write_bytes(midi.content)
     assert pitches(tmp_path / "got.mid") == SCALE

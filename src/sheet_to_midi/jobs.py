@@ -240,7 +240,11 @@ class JobStore:
 
 
 class JobRunner:
-    """Runs queued jobs on at most `settings.max_concurrent_jobs` threads.
+    """Runs queued jobs on at most `settings.max_concurrent_jobs` threads, with at most
+    `settings.max_queued_jobs` waiting for one.
+
+    A job takes a place in the queue with reserve() before it is created, and gives it up when
+    it starts running (or with release(), if it is never submitted).
 
     `engine` is a callable so the engine is only made when a job needs it: an app without
     Audiveris still starts, and its jobs fail with a message instead.
@@ -255,9 +259,33 @@ class JobRunner:
         self._executor = ThreadPoolExecutor(
             max_workers=settings.max_concurrent_jobs, thread_name_prefix="job"
         )
+        self._queue_lock = threading.Lock()
+        self._waiting = 0
+
+    def is_full(self) -> bool:
+        with self._queue_lock:
+            return self._waiting >= self.settings.max_queued_jobs
+
+    def reserve(self) -> bool:
+        """Take a place in the queue for a job about to be submitted; False if it is full."""
+        with self._queue_lock:
+            if self._waiting >= self.settings.max_queued_jobs:
+                return False
+            self._waiting += 1
+            return True
+
+    def release(self) -> None:
+        """Give back a place reserved for a job that won't be submitted."""
+        with self._queue_lock:
+            self._waiting -= 1
 
     def submit(self, job_id: str) -> None:
-        self._executor.submit(self.run, job_id)
+        """Queue a job, in a place taken with reserve()."""
+        self._executor.submit(self._start, job_id)
+
+    def _start(self, job_id: str) -> None:
+        self.release()
+        self.run(job_id)
 
     def shutdown(self) -> None:
         self._executor.shutdown(wait=False, cancel_futures=True)

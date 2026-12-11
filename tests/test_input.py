@@ -169,10 +169,9 @@ def test_sixteen_bit_greyscale_is_scaled_not_clipped(tmp_path):
         assert page.getpixel((1000, 500)) == 255
 
 
-def test_image_with_too_many_pixels_is_refused_before_decoding(tmp_path, monkeypatch):
-    monkeypatch.setattr(page_input, "MAX_PIXELS", 1000)
-    with pytest.raises(FileTooLarge, match="too many to process"):
-        prepare_pages(FIXTURE_PNG.read_bytes(), tmp_path, settings())
+def test_image_with_too_many_pixels_is_refused_before_decoding(tmp_path):
+    with pytest.raises(FileTooLarge, match="too many"):
+        prepare_pages(FIXTURE_PNG.read_bytes(), tmp_path, settings(max_image_pixels=1000))
     assert list(tmp_path.iterdir()) == []
 
 
@@ -203,9 +202,8 @@ def test_a_page_that_fails_to_render_leaves_no_pages_behind(tmp_path, monkeypatc
     assert list(tmp_path.glob("*.png")) == []
 
 
-def test_huge_pdf_page_is_rendered_under_the_pixel_cap(tmp_path, monkeypatch):
-    monkeypatch.setattr(page_input, "MAX_PIXELS", 1_000_000)
-    pages = prepare_pages(make_pdf(1), tmp_path, settings())
+def test_huge_pdf_page_is_rendered_under_the_pixel_cap(tmp_path):
+    pages = prepare_pages(make_pdf(1), tmp_path, settings(max_image_pixels=1_000_000))
 
     with Image.open(pages[0]) as page:
         assert page.width * page.height <= 1_000_000

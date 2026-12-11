@@ -19,7 +19,12 @@ def make_engine(settings: Settings) -> OmrEngine:
     if settings.omr_engine == "audiveris":
         if not settings.audiveris_bin:
             raise ValueError("Audiveris isn't installed: set AUDIVERIS_BIN or put it on PATH.")
-        return AudiverisEngine(settings.audiveris_bin, settings.omr_timeout_s)
+        return AudiverisEngine(
+            settings.audiveris_bin,
+            settings.omr_timeout_s,
+            max_heap=settings.audiveris_max_heap,
+            niceness=settings.audiveris_niceness,
+        )
     raise ValueError(
         f"OMR_ENGINE is {settings.omr_engine!r}; it must be one of: {', '.join(OMR_ENGINES)}."
     )

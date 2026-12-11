@@ -48,9 +48,34 @@ There `tempo_bpm` is 20–300 and `instrument_program` one of the instruments th
 (`INSTRUMENT_CHOICES` in `midi.py`); a key left out counts as null. A remake already running
 for the job answers 429. The upload's own `tempo_bpm` and `instrument_program` change the MIDI
 only: the MusicXML download keeps the score's own tempo and instruments. Jobs are kept under
-`DATA_DIR` (default `./data`); `MAX_CONCURRENT_JOBS` (default 1) sets how many run at once.
+`DATA_DIR` (see [Settings](#settings)).
 Run one server process per `DATA_DIR`: on startup it fails any job a previous run left unfinished.
 Job directories are kept until you delete them; nothing cleans them up yet.
+
+## Settings
+
+Everything is set with environment variables. The defaults suit a small server running one
+instance of the app.
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `DATA_DIR` | `./data` | Where jobs are kept, one directory each. |
+| `AUDIVERIS_BIN` | `Audiveris` on `PATH` | The Audiveris launcher. |
+| `OMR_ENGINE` | `audiveris` | The recognition engine; Audiveris is the only one. |
+| `OMR_TIMEOUT_S` | `300` | Seconds Audiveris may take per page before the job fails. |
+| `AUDIVERIS_MAX_HEAP` | `1g` | Audiveris's Java heap cap, as `-Xmx` takes it (`768m`, `2g`). Passed in `_JAVA_OPTIONS`: the Linux launcher sets `-Xmx8G` itself, which overrides `JAVA_TOOL_OPTIONS`. |
+| `AUDIVERIS_NICENESS` | `10` | How much to lower Audiveris's CPU priority with `nice` (0–19; 0 leaves it). Skipped where there is no `nice`. |
+| `MAX_CONCURRENT_JOBS` | `1` | Jobs recognised at once. |
+| `MAX_QUEUED_JOBS` | `10` | Jobs that may wait for a turn. When the queue is full, uploads get `503` "Busy, please try again in a few minutes". |
+| `RATE_LIMIT_PER_HOUR` | `10` | Uploads one client may make in any hour; more get `429` with `Retry-After`. Counted in memory, so a restart forgets them. Uploads refused as too large or unreadable count too; ones refused with `429` or `503` don't. Each address counts on its own, so an IPv6 client with many addresses gets a limit for each. |
+| `TRUST_PROXY` | `false` | Count uploads against the last address in `X-Forwarded-For` rather than the connection's. Set it only behind a proxy that adds that header, or anyone can choose their own address. |
+| `MAX_UPLOAD_MB` | `20` | Largest upload. A bigger body is refused as it arrives, before the rest is read. |
+| `MAX_PAGES` | `20` | Most pages in a PDF. |
+| `MAX_IMAGE_PIXELS` | `60000000` | Most pixels in an uploaded image (refused from its header, before decoding) or a rendered PDF page (rendered at a lower DPI to fit). Also Pillow's own `MAX_IMAGE_PIXELS`. |
+| `MAX_PAGE_INCHES` | `50` | Longest side of a PDF page, in inches. |
+
+`GET /api/config` returns this deployment's upload limits as JSON, and the upload page is
+filled in with the same values.
 
 ## Tests
 
