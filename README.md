@@ -26,7 +26,18 @@ uv sync
 uv run uvicorn sheet_to_midi.app:app --reload
 ```
 
-Then open http://localhost:8000/health.
+Then open http://localhost:8000/health. To transcribe a file:
+
+```sh
+curl -F file=@score.pdf -F tempo_bpm=90 http://localhost:8000/api/jobs   # → 202 {"id", "status"}
+curl http://localhost:8000/api/jobs/<id>                                # poll until "done"
+curl -OJ http://localhost:8000/api/jobs/<id>/score.mid                  # or score.musicxml
+```
+
+`tempo_bpm` and `instrument_program` (General MIDI 0–127) are optional. Jobs are kept under
+`DATA_DIR` (default `./data`); `MAX_CONCURRENT_JOBS` (default 1) sets how many run at once.
+Run one server process per `DATA_DIR`: on startup it fails any job a previous run left unfinished.
+Job directories are kept until you delete them; nothing cleans them up yet.
 
 ## Tests
 

@@ -9,6 +9,7 @@ dependencies = [
     "music21>=10.5.2",
     "pillow>=13.0.0",
     "pypdfium2>=5.15.2",
+    "python-multipart>=0.0.34",
     "uvicorn[standard]>=0.32",
 ]
 

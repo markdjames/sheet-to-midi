@@ -210,3 +210,17 @@ def test_huge_pdf_page_is_rendered_under_the_pixel_cap(tmp_path, monkeypatch):
     with Image.open(pages[0]) as page:
         assert page.width * page.height <= 1_000_000
         assert page.width / page.height == pytest.approx(2480 / 3508, rel=0.01)
+
+
+def test_pdfium_is_only_called_under_its_lock(tmp_path, monkeypatch):
+    opened = pdfium.PdfDocument
+    held = []
+
+    def watched(*args, **kwargs):
+        held.append(page_input._PDFIUM.locked())
+        return opened(*args, **kwargs)
+
+    monkeypatch.setattr(page_input.pdfium, "PdfDocument", watched)
+    page_input.check_upload(make_pdf(1), settings())
+    prepare_pages(make_pdf(1), tmp_path, settings())
+    assert held == [True, True]

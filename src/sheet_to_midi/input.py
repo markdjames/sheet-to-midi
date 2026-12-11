@@ -5,6 +5,7 @@ photos or scans decoded, turned upright, made greyscale and, when very small, sc
 """
 
 import io
+import threading
 from pathlib import Path
 
 import pypdfium2 as pdfium
@@ -26,6 +27,10 @@ WIDE_GREY_MODES = ("I", "I;16", "I;16B", "I;16L", "I;16N")
 PDF_MAGIC = b"%PDF-"
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 JPEG_MAGIC = b"\xff\xd8\xff"
+
+# PDFium may not be called from two threads at once, even for different documents, and PDFs
+# are opened in request threads (check_upload) while job threads render them.
+_PDFIUM = threading.Lock()
 
 
 class InputError(ValueError):
@@ -63,17 +68,38 @@ def detect_type(data: bytes) -> str:
     raise UnsupportedFileType("This file isn't a PDF, PNG or JPEG. Upload one of those.")
 
 
+def check_upload(data: bytes, settings: Settings) -> str:
+    """Refuse an upload that can be seen to be unusable without rendering it; return its type.
+
+    Cheap enough to run in a request: the size, the type, a PDF's page count and password, and
+    an image's header and pixel count. A file that passes may still fail in prepare_pages, when
+    a page is rendered or an image decoded.
+    """
+    _check_size(data, settings)
+    kind = detect_type(data)
+    if kind == "pdf":
+        with _PDFIUM:
+            _open_pdf(data, settings.max_pages).close()
+    else:
+        try:
+            with Image.open(io.BytesIO(data)) as opened:
+                _check_pixels(opened)
+        except InputError:
+            raise
+        except Image.DecompressionBombError as e:
+            raise FileTooLarge("This image has too many pixels to process.") from e
+        except (UnidentifiedImageError, OSError, SyntaxError, ValueError) as e:
+            raise CorruptFile("This image couldn't be read. It may be damaged.") from e
+    return kind
+
+
 def prepare_pages(data: bytes, work_dir: Path, settings: Settings) -> list[Path]:
     """Write the upload's pages into work_dir as PNGs and return their paths in page order.
 
     The type comes from the bytes alone, so no filename or content type is needed. On error,
     no page images are left in work_dir.
     """
-    if len(data) > settings.max_upload_bytes:
-        raise FileTooLarge(
-            f"This file is {len(data) / 1024 / 1024:.1f} MB; the limit is "
-            f"{settings.max_upload_mb} MB."
-        )
+    _check_size(data, settings)
     kind = detect_type(data)
     work_dir.mkdir(parents=True, exist_ok=True)
     if kind == "pdf":
@@ -81,11 +107,29 @@ def prepare_pages(data: bytes, work_dir: Path, settings: Settings) -> list[Path]
     return [_prepare_image(data, work_dir / _page_name(1))]
 
 
+def _check_size(data: bytes, settings: Settings) -> None:
+    if len(data) > settings.max_upload_bytes:
+        raise FileTooLarge(
+            f"This file is {len(data) / 1024 / 1024:.1f} MB; the limit is "
+            f"{settings.max_upload_mb} MB."
+        )
+
+
+def _check_pixels(image: Image.Image) -> None:
+    if image.width * image.height > MAX_PIXELS:
+        raise FileTooLarge(
+            f"This image is {image.width} x {image.height} pixels, too many to process."
+        )
+
+
 def _page_name(number: int) -> str:
     return f"page-{number:03d}.png"
 
 
-def _render_pdf(data: bytes, work_dir: Path, max_pages: int) -> list[Path]:
+def _open_pdf(data: bytes, max_pages: int) -> pdfium.PdfDocument:
+    """The document, checked for a password and a page count from 1 to max_pages.
+
+    Call with _PDFIUM held, and close the document before releasing it."""
     try:
         doc = pdfium.PdfDocument(data)
     except pdfium.PdfiumError as e:
@@ -94,12 +138,24 @@ def _render_pdf(data: bytes, work_dir: Path, max_pages: int) -> list[Path]:
                 "This PDF is password protected. Upload a copy without a password."
             ) from e
         raise CorruptFile("This PDF couldn't be read. It may be damaged.") from e
-    try:
-        page_count = len(doc)
+    page_count = len(doc)
+    if page_count == 0 or page_count > max_pages:
+        doc.close()
         if page_count == 0:
             raise CorruptFile("This PDF has no pages.")
-        if page_count > max_pages:
-            raise TooManyPages(f"This PDF has {page_count} pages; the limit is {max_pages}.")
+        raise TooManyPages(f"This PDF has {page_count} pages; the limit is {max_pages}.")
+    return doc
+
+
+def _render_pdf(data: bytes, work_dir: Path, max_pages: int) -> list[Path]:
+    with _PDFIUM:
+        return _render_pdf_locked(data, work_dir, max_pages)
+
+
+def _render_pdf_locked(data: bytes, work_dir: Path, max_pages: int) -> list[Path]:
+    doc = _open_pdf(data, max_pages)
+    try:
+        page_count = len(doc)
         paths: list[Path] = []
         for index in range(page_count):
             path = work_dir / _page_name(index + 1)
@@ -130,10 +186,7 @@ def _dpi_for(width_pt: float, height_pt: float) -> int:
 def _prepare_image(data: bytes, path: Path) -> Path:
     try:
         with Image.open(io.BytesIO(data)) as opened:
-            if opened.width * opened.height > MAX_PIXELS:
-                raise FileTooLarge(
-                    f"This image is {opened.width} x {opened.height} pixels, too many to process."
-                )
+            _check_pixels(opened)
             opened.load()
             image = ImageOps.exif_transpose(opened)
     except InputError:
