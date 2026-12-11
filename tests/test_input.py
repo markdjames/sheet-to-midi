@@ -1,0 +1,200 @@
+import io
+from pathlib import Path
+
+import pymupdf
+import pytest
+from PIL import Image, ImageDraw
+
+from sheet_to_midi import input as page_input
+from sheet_to_midi.config import Settings
+from sheet_to_midi.input import (
+    MIN_LONG_SIDE,
+    CorruptFile,
+    EncryptedFile,
+    FileTooLarge,
+    TooManyPages,
+    UnsupportedFileType,
+    detect_type,
+    prepare_pages,
+)
+
+FIXTURE_PNG = Path(__file__).parent / "fixtures" / "c-major-scale.png"
+
+
+def settings(**overrides) -> Settings:
+    return Settings(audiveris_bin=None, data_dir=Path("data"), **overrides)
+
+
+def make_pdf(pages: int) -> bytes:
+    """A PDF of A4 pages, each showing the C major scale fixture."""
+    doc = pymupdf.open()
+    for _ in range(pages):
+        page = doc.new_page(width=595, height=842)
+        page.insert_image(pymupdf.Rect(36, 36, 559, 106), filename=str(FIXTURE_PNG))
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def image_bytes(image: Image.Image, fmt: str, **save_args) -> bytes:
+    buffer = io.BytesIO()
+    image.save(buffer, format=fmt, **save_args)
+    return buffer.getvalue()
+
+
+def test_multi_page_pdf_renders_each_page_at_300_dpi(tmp_path):
+    pages = prepare_pages(make_pdf(3), tmp_path, settings())
+
+    assert pages == [tmp_path / f"page-00{n}.png" for n in (1, 2, 3)]
+    for page in pages:
+        with Image.open(page) as image:
+            # A4 at 300 DPI is 2480 x 3508.
+            assert image.format == "PNG"
+            assert image.mode == "L"
+            assert abs(image.width - 2480) <= 2
+            assert abs(image.height - 3508) <= 2
+
+
+def test_png_is_kept_at_its_resolution_and_made_greyscale(tmp_path):
+    pages = prepare_pages(FIXTURE_PNG.read_bytes(), tmp_path, settings())
+
+    assert pages == [tmp_path / "page-001.png"]
+    with Image.open(FIXTURE_PNG) as original, Image.open(pages[0]) as page:
+        assert page.format == "PNG"
+        assert page.mode == "L"
+        assert page.size == original.size
+
+
+def test_jpeg_is_turned_upright_from_its_exif_orientation(tmp_path):
+    # Stored landscape with a black block top left; orientation 6 means "rotate 90° clockwise
+    # to display", so upright it is portrait with the block top right.
+    stored = Image.new("RGB", (2000, 1000), "white")
+    stored.paste((0, 0, 0), (0, 0, 200, 200))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    data = image_bytes(stored, "JPEG", exif=exif)
+
+    pages = prepare_pages(data, tmp_path, settings())
+
+    with Image.open(pages[0]) as page:
+        assert page.format == "PNG"
+        assert page.mode == "L"
+        assert page.size == (1000, 2000)
+        assert page.getpixel((900, 100)) < 64
+        assert page.getpixel((100, 100)) > 192
+
+
+def test_small_image_is_scaled_up_and_transparency_lands_on_white(tmp_path):
+    small = Image.new("RGBA", (400, 300), (0, 0, 0, 0))
+    small.paste((0, 0, 0, 255), (0, 0, 40, 40))
+    pages = prepare_pages(image_bytes(small, "PNG"), tmp_path, settings())
+
+    with Image.open(pages[0]) as page:
+        assert max(page.size) > MIN_LONG_SIDE
+        assert page.width / page.height == pytest.approx(400 / 300, rel=0.01)
+        assert page.getpixel((page.width - 10, page.height - 10)) > 240
+        assert page.getpixel((10, 10)) < 16
+
+
+def test_text_file_named_pdf_is_rejected(tmp_path):
+    with pytest.raises(UnsupportedFileType, match="PDF, PNG or JPEG"):
+        prepare_pages(b"Just some notes, not a score.\n", tmp_path, settings())
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_type_comes_from_the_bytes_not_the_name():
+    assert detect_type(FIXTURE_PNG.read_bytes()) == "png"
+    assert detect_type(make_pdf(1)) == "pdf"
+    with pytest.raises(UnsupportedFileType):
+        detect_type(b"")
+
+
+def test_too_large_file_is_rejected_before_reading(tmp_path):
+    data = b"%PDF-" + b"\0" * (1024 * 1024)
+    with pytest.raises(FileTooLarge, match="limit is 1 MB"):
+        prepare_pages(data, tmp_path, settings(max_upload_mb=1))
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_too_many_pages_is_rejected_before_rendering(tmp_path):
+    with pytest.raises(TooManyPages, match="3 pages; the limit is 2"):
+        prepare_pages(make_pdf(3), tmp_path, settings(max_pages=2))
+    assert list(tmp_path.glob("*.png")) == []
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"%PDF-1.7\nthis is not really a pdf",
+        b"\x89PNG\r\n\x1a\n" + b"\0" * 64,
+        b"\xff\xd8\xff" + b"\0" * 64,
+    ],
+    ids=["pdf", "png", "jpeg"],
+)
+def test_corrupt_files_are_rejected(tmp_path, data):
+    with pytest.raises(CorruptFile):
+        prepare_pages(data, tmp_path, settings())
+
+
+def test_settings_read_limits_from_env(monkeypatch):
+    monkeypatch.setenv("MAX_UPLOAD_MB", "5")
+    monkeypatch.setenv("MAX_PAGES", "3")
+    loaded = Settings.from_env()
+    assert (loaded.max_upload_mb, loaded.max_pages) == (5, 3)
+    assert loaded.max_upload_bytes == 5 * 1024 * 1024
+
+
+def test_settings_limits_default_and_reject_nonsense(monkeypatch):
+    monkeypatch.delenv("MAX_UPLOAD_MB", raising=False)
+    monkeypatch.delenv("MAX_PAGES", raising=False)
+    assert (Settings.from_env().max_upload_mb, Settings.from_env().max_pages) == (20, 20)
+    monkeypatch.setenv("MAX_PAGES", "0")
+    with pytest.raises(ValueError, match="MAX_PAGES"):
+        Settings.from_env()
+
+
+def test_sixteen_bit_greyscale_is_scaled_not_clipped(tmp_path):
+    scan = Image.new("I;16", (2000, 1000), 65535)
+    draw = ImageDraw.Draw(scan)
+    draw.rectangle((0, 0, 199, 199), fill=32768)
+    draw.rectangle((200, 0, 399, 199), fill=0)
+    pages = prepare_pages(image_bytes(scan, "PNG"), tmp_path, settings())
+
+    with Image.open(pages[0]) as page:
+        assert page.mode == "L"
+        assert page.getpixel((100, 100)) == 128
+        assert page.getpixel((300, 100)) == 0
+        assert page.getpixel((1000, 500)) == 255
+
+
+def test_image_with_too_many_pixels_is_refused_before_decoding(tmp_path, monkeypatch):
+    monkeypatch.setattr(page_input, "MAX_PIXELS", 1000)
+    with pytest.raises(FileTooLarge, match="too many to process"):
+        prepare_pages(FIXTURE_PNG.read_bytes(), tmp_path, settings())
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_password_protected_pdf_is_rejected(tmp_path):
+    doc = pymupdf.open()
+    doc.new_page()
+    data = doc.tobytes(encryption=pymupdf.PDF_ENCRYPT_AES_256, owner_pw="owner", user_pw="secret")
+    doc.close()
+    with pytest.raises(EncryptedFile, match="password"):
+        prepare_pages(data, tmp_path, settings())
+
+
+def test_a_page_that_fails_to_render_leaves_no_pages_behind(tmp_path, monkeypatch):
+    calls = 0
+    real_save = pymupdf.Pixmap.save
+
+    def save_then_fail(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("render failed")
+        return real_save(self, *args, **kwargs)
+
+    monkeypatch.setattr(pymupdf.Pixmap, "save", save_then_fail)
+    with pytest.raises(CorruptFile, match="Page 2"):
+        prepare_pages(make_pdf(3), tmp_path, settings())
+    assert list(tmp_path.glob("*.png")) == []
