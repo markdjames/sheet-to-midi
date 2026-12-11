@@ -4,6 +4,8 @@ import asyncio
 import json
 import logging
 import re
+import shutil
+import tempfile
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -56,6 +58,7 @@ CONTENT_SECURITY_POLICY = (
     "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; "
     "form-action 'self'; frame-ancestors 'none'"
 )
+OK = "ok"
 BUSY = "The MIDI is already being updated. Try again in a moment."
 QUEUE_FULL = "Busy, please try again in a few minutes."
 # The key under which UploadGate leaves the client it counted, in the request's state.
@@ -154,8 +157,18 @@ def create_app(
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/health")
-    def health() -> dict[str, object]:
-        return {"status": "ok", "audiveris": settings.audiveris_bin is not None}
+    def health() -> JSONResponse:
+        """Whether this instance can take jobs, for a container's health check. Cheap enough
+        to run every few seconds: it never starts Audiveris."""
+        checks = {
+            "audiveris": audiveris_status(settings.audiveris_bin),
+            "data_dir": data_dir_status(settings.data_dir),
+        }
+        failed = sorted(name for name, status in checks.items() if status != OK)
+        body: dict[str, object] = {"status": "unhealthy" if failed else OK, "checks": checks}
+        if failed:
+            body["failed"] = failed
+        return JSONResponse(body, status_code=503 if failed else 200)
 
     @app.get("/api/config")
     def config() -> dict[str, object]:
@@ -285,6 +298,28 @@ class SecurityHeaders:
             await send(message)
 
         await self.app(scope, receive, with_headers)
+
+
+def audiveris_status(audiveris_bin: str | None) -> str:
+    """ "ok" if the Audiveris launcher exists and may be run, else what is wrong with it."""
+    if not audiveris_bin:
+        return "not configured"
+    if shutil.which(audiveris_bin):
+        return OK
+    return "not executable" if Path(audiveris_bin).exists() else "missing"
+
+
+def data_dir_status(data_dir: Path) -> str:
+    """ "ok" if a file can be created where jobs are kept, as every upload needs; the
+    directory is made if it isn't there yet, as the first upload would."""
+    jobs = data_dir / "jobs"
+    try:
+        jobs.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=jobs, prefix=".health-"):
+            pass
+    except OSError:
+        return "not writable"
+    return OK
 
 
 def retention_text(minutes: int) -> str:

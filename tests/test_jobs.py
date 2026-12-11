@@ -506,7 +506,9 @@ def test_recognition_log_is_not_shown_to_the_user(tmp_path):
 
 def test_no_engine_installed_fails_the_job_but_not_the_app(tmp_path):
     with TestClient(create_app(settings(tmp_path))) as client:
-        assert client.get("/health").status_code == 200
+        health = client.get("/health")
+        assert health.status_code == 503
+        assert health.json()["failed"] == ["audiveris"]
         job = wait(client, upload(client).json()["id"])
     assert (job["status"], job["error"]) == ("failed", UNAVAILABLE)
 

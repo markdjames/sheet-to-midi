@@ -55,6 +55,9 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   the type, a damaged header, a password or too many pages), and `UploadLimit` (a
   small ASGI middleware) stops an oversized body while it is received, answering in the same
   JSON as every other error; a page that fails to render fails the job.
+- **`/health`** is the Docker image's health check: 200 when the Audiveris launcher exists and
+  is executable and a file can be created in `DATA_DIR/jobs`, else 503 with `failed` naming the
+  checks. It runs every 30 s, so it must never start Audiveris (a JVM, maybe under emulation).
 - **PDFium is not thread-safe**, even across documents, and PDFs are opened in request threads
   as well as job threads: every pypdfium2 call in `input.py` holds `_PDFIUM`.
 - **Abuse limits:** `UploadGate` (app.py) turns an upload away before its body is read: `503`
@@ -92,6 +95,9 @@ src/sheet_to_midi/
   limits.py     RateLimiter and client_address for the upload gate
   static/       the upload page (index.html, style.css, app.js)
 tests/          pytest; tests needing Audiveris are marked @pytest.mark.audiveris
+Dockerfile                     linux/amd64 image (ubuntu:24.04, Audiveris, non-root, /data
+                               volume, HEALTHCHECK on /health); tests/test_docker.py checks it
+                               without Docker, since CI doesn't build it
 scripts/install-audiveris.sh   pinned Audiveris install (unpacks the .deb; prints the binary path)
 scripts/make-fixtures.py       regenerates tests/fixtures (MusicXML with known notes + 300 DPI PNG)
 tests/fixtures/c-major-scale.* one-part C major scale; Audiveris reads the PNG back as C4..C5
