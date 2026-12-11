@@ -26,6 +26,8 @@ src/sheet_to_midi/
   config.py     Settings from environment variables
 tests/          pytest; tests needing Audiveris are marked @pytest.mark.audiveris
 scripts/install-audiveris.sh   pinned Audiveris install (unpacks the .deb; prints the binary path)
+scripts/make-fixtures.py       regenerates tests/fixtures (MusicXML with known notes + 300 DPI PNG)
+tests/fixtures/c-major-scale.* one-part C major scale; Audiveris reads the PNG back as C4..C5
 ```
 
 New modules go in `src/sheet_to_midi/` (for example `input.py`, `omr/`, `midi.py`, `jobs.py`,
