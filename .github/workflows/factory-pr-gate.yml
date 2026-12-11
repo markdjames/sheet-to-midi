@@ -1,0 +1,224 @@
+# Factory PR gate: decides how far a Claude-authored factory PR travels on its own.
+#
+# Source of truth: software-factory/templates/github/workflows/factory-pr-gate.yml
+# Copy into a target repo at .github/workflows/factory-pr-gate.yml and set the
+# three values under `env:` below. RISK must match the repo's risk in factory.yml.
+#
+# What it does, for open, non-draft PRs labelled `factory` from a claude/ branch
+# in this repo (never a fork):
+#   low     CI green on the exact head commit -> squash-merge -> optional deploy.
+#   medium  As low, but only once the repo owner has added the `approved` label
+#           by hand. Any new push removes the label, so approval always covers
+#           the commit that gets merged.
+#   high    Nothing. The routine opens a draft and I merge by hand.
+#
+# It never merges, whatever the risk, when:
+#   - the PR's `risk:<level>` label disagrees with RISK here (factory.yml and this
+#     copy have drifted apart; fix whichever is wrong), or
+#   - the PR changes anything under .github/ (Claude may not rewrite the CI or
+#     this gate and then merge itself past them).
+#   Those PRs are left open with a notice in this job's log.
+#
+# Why a label and not an approving review
+#   The factory routine opens PRs with my GitHub account, so I am the PR author
+#   and GitHub won't let me approve my own PR. The routine also acts as me, but
+#   GitHub marks its actions as made through the Claude app. The gate accepts the
+#   `approved` label only when the repo owner added it directly, not through any
+#   app, so the routine cannot approve its own work.
+#
+# Why it waits for CI itself rather than using GitHub's auto-merge
+#   Same as dependabot-auto-merge.yml: auto-merge and enforced rulesets need a
+#   paid plan on private repos, and the rule is easier to see in this file.
+#
+# Security notes
+#   - Uses pull_request_target so the workflow always runs from the default
+#     branch: a PR cannot edit this file and have its edited copy judge it.
+#     That is only safe because this workflow never checks out or runs PR code.
+#     Do not add an actions/checkout step to this file.
+#   - No secrets beyond the built-in GITHUB_TOKEN. No AI, no API keys.
+#
+# To stop a merge, even one already waiting for CI: remove the `factory` label
+# (or, on a medium-risk repo, the `approved` label), or convert the PR to a draft.
+# That starts a new run, which cancels the waiting one, and every run reads the
+# PR again just before merging, so a change made while it waited still counts.
+#
+# If CI fails and is later re-run and passes, this workflow will not notice.
+# Re-run this workflow from the PR's Checks tab (or remove and re-add the
+# `factory` label).
+
+name: Factory PR gate
+
+on:
+  pull_request_target:
+    types:
+      - opened
+      - reopened
+      - synchronize
+      - ready_for_review
+      - labeled
+      - unlabeled
+      - converted_to_draft
+
+env:
+  # This repo's risk level in factory.yml: low, medium or high.
+  RISK: low
+  # CI jobs that must run and pass, comma-separated, as they appear in the PR's
+  # checks list. Any other check that runs on the commit must also pass.
+  CI_CHECKS: ci
+  # Workflow file to start after merging, e.g. deploy.yml. Leave empty for none.
+  # It must accept `workflow_dispatch`.
+  DEPLOY_WORKFLOW: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  checks: read
+  actions: write
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Job-level, so a skipped run (an unrelated label, a Dependabot PR) doesn't
+    # cancel one that is already waiting for CI.
+    concurrency:
+      group: factory-pr-gate-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    # Runs on events that can lead to a merge, and on events that should stop one
+    # (a gate label removed, the PR turned back into a draft). A stopping run
+    # cancels any run still waiting for CI, then finds nothing to merge. Other
+    # label events don't change the decision, so they don't start a run.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.event.pull_request.head.ref, 'claude/') &&
+      ((github.event.action == 'unlabeled' &&
+        (github.event.label.name == 'factory' ||
+         github.event.label.name == 'approved' ||
+         startsWith(github.event.label.name, 'risk:'))) ||
+       github.event.action == 'converted_to_draft' ||
+       (contains(github.event.pull_request.labels.*.name, 'factory') &&
+        !github.event.pull_request.draft &&
+        (github.event.action != 'labeled' ||
+         github.event.label.name == 'factory' ||
+         github.event.label.name == 'approved' ||
+         startsWith(github.event.label.name, 'risk:'))))
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      OWNER: ${{ github.repository_owner }}
+      NUMBER: ${{ github.event.pull_request.number }}
+      ACTION: ${{ github.event.action }}
+      SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # One script for both the first decision and the check just before merging,
+      # so the two can't drift apart. It reads the PR as it is now, not as the
+      # event saw it: labels may have changed while the run waited for CI.
+      - name: Write the checks
+        run: |
+          cat > "$RUNNER_TEMP/checks.sh" <<'CHECKS'
+          mode=$1   # decide | recheck
+          stop() { echo "eligible=false" >> "$GITHUB_OUTPUT"; echo "::notice::Not merging: $1"; exit 0; }
+
+          case "$RISK" in low|medium|high) ;; *)
+            echo "::error::RISK is '$RISK'; set it to low, medium or high."; exit 1 ;;
+          esac
+
+          pr=$(gh api "repos/$REPO/pulls/$NUMBER")
+          state=$(jq -r .state <<< "$pr")
+          draft=$(jq -r .draft <<< "$pr")
+          head=$(jq -r .head.sha <<< "$pr")
+          labels=$(jq -r '.labels[].name' <<< "$pr")
+          [ "$state" = open ] || stop "the PR is $state."
+          [ "$draft" = false ] || stop "the PR is a draft."
+          grep -qx factory <<< "$labels" || stop "the PR has no 'factory' label."
+          [ "$head" = "$SHA" ] || stop "the PR has moved on from $SHA to $head; the run for the new commit decides."
+
+          pr_risk=$(sed -n 's/^risk://p' <<< "$labels" | head -1)
+          [ -n "$pr_risk" ] || stop "no risk:<level> label yet."
+          [ "$pr_risk" = "$RISK" ] || stop "PR is labelled risk:$pr_risk but this repo's gate says RISK=$RISK. Fix factory.yml or this workflow so they agree."
+          [ "$RISK" != high ] || stop "high-risk repo; merge by hand."
+
+          gh api --paginate "repos/$REPO/pulls/$NUMBER/files?per_page=100" --jq '.[].filename' > "$RUNNER_TEMP/files.txt"
+          if grep -q '^\.github/' "$RUNNER_TEMP/files.txt"; then
+            stop "the PR changes files under .github/; a human must review it: $(grep '^\.github/' "$RUNNER_TEMP/files.txt" | tr '\n' ' ')"
+          fi
+
+          if [ "$RISK" = medium ]; then
+            has_approved=$(grep -qx approved <<< "$labels" && echo yes || echo no)
+            if [ "$mode" = decide ] && [ "$ACTION" = synchronize ] && [ "$has_approved" = yes ]; then
+              gh api -X DELETE "repos/$REPO/issues/$NUMBER/labels/approved" > /dev/null
+              stop "new commits since approval; removed the 'approved' label. Re-add it once you've looked at the new commits."
+            fi
+            [ "$has_approved" = yes ] || stop "medium-risk repo; waiting for $OWNER to add the 'approved' label."
+            # The latest time the label was added must be by the owner, by hand.
+            # The event can take a moment to appear in the API, so retry briefly.
+            who=""
+            for _ in 1 2 3 4 5 6; do
+              who=$(gh api --paginate "repos/$REPO/issues/$NUMBER/events?per_page=100" \
+                --jq '.[] | select(.event == "labeled" and .label.name == "approved")
+                      | [.actor.login, (.performed_via_github_app.slug // "-")] | @tsv' | tail -1)
+              [ -n "$who" ] && break
+              sleep 5
+            done
+            [ "$who" = "$OWNER	-" ] || stop "the 'approved' label must be added by $OWNER directly, not through an app (last added by: ${who:-unknown})."
+            echo "Approved by $OWNER."
+          fi
+
+          echo "eligible=true" >> "$GITHUB_OUTPUT"
+          CHECKS
+
+      - name: Decide
+        id: decide
+        run: bash -eo pipefail "$RUNNER_TEMP/checks.sh" decide
+
+      - name: Wait for CI on the head commit
+        if: steps.decide.outputs.eligible == 'true'
+        env:
+          SELF: ${{ github.job }}
+        run: |
+          # Only check runs created by GitHub Actions count, so another app cannot
+          # post a passing check with a required name. Our own job is ignored.
+          # For each check name, the most recently created run is the one that counts.
+          IFS=',' read -ra required <<< "$CI_CHECKS"
+          for _ in $(seq 1 75); do   # up to 25 minutes
+            sleep 20
+            runs=$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+              --jq '.check_runs[] | select(.app.slug == "github-actions")
+                    | [.name, .status, (.conclusion // ""), .id] | @tsv' \
+              | sort -t$'\t' -k1,1 -k4,4n | awk -F'\t' -v self="$SELF" '$1 != self { last[$1] = $2 " " $3 }
+                END { for (n in last) print n "\t" last[n] }')
+            echo "$runs" | sed 's/^/  /'
+            missing=0
+            for name in "${required[@]}"; do
+              name=$(echo "$name" | xargs)
+              echo "$runs" | grep -q "^$name	" || { echo "Waiting for '$name' to start"; missing=1; }
+            done
+            if echo "$runs" | grep -qE '	completed (failure|cancelled|timed_out|action_required|startup_failure|stale)$'; then
+              echo "::error::A check failed on $SHA. Not merging."; exit 1
+            fi
+            if [ "$missing" -eq 0 ] && ! echo "$runs" | grep -qvE '	completed (success|skipped|neutral)$'; then
+              echo "All checks passed on $SHA."; exit 0
+            fi
+          done
+          echo "::error::Timed out waiting for checks. Is CI_CHECKS right?"
+          exit 1
+
+      - name: Check again before merging
+        id: recheck
+        if: steps.decide.outputs.eligible == 'true'
+        run: bash -eo pipefail "$RUNNER_TEMP/checks.sh" recheck
+
+      - name: Merge
+        if: steps.recheck.outputs.eligible == 'true'
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          # --match-head-commit refuses the merge if the PR has moved on since CI ran.
+          gh pr merge "$PR_URL" --squash --match-head-commit "$SHA"
+
+      - name: Deploy
+        if: steps.recheck.outputs.eligible == 'true' && env.DEPLOY_WORKFLOW != ''
+        env:
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: gh workflow run "$DEPLOY_WORKFLOW" --repo "$REPO" --ref "$BASE"

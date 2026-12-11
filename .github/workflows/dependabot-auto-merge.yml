@@ -1,0 +1,135 @@
+# Dependabot auto-merge: patch and minor only, CI green, no Claude involved.
+#
+# Source of truth: software-factory/templates/github/workflows/dependabot-auto-merge.yml
+# Copy into a target repo at .github/workflows/dependabot-auto-merge.yml and set
+# the two values under `env:` below.
+#
+# What it does
+#   1. Runs only for PRs opened by dependabot[bot].
+#   2. Reads Dependabot's own metadata to find the semver update type.
+#      Patch and minor go ahead; majors and anything unrecognised are left for a human.
+#   3. Waits for CI on the PR's exact head commit: the named CI_CHECKS must run and
+#      pass, and so must every other check that runs on that commit (so path-filtered
+#      workflows count when they apply). Stops if anything fails.
+#   4. Squash-merges, refusing if anyone has pushed to the PR since CI ran.
+#   5. Optionally starts the repo's deploy workflow, because a merge made with
+#      GITHUB_TOKEN does not trigger `on: push` workflows by itself.
+#
+# Why it waits for CI itself rather than using GitHub's auto-merge
+#   Auto-merge and enforced rulesets need a paid plan on private repos. Doing the
+#   wait here works on any plan, and the rule lives in this file rather than in
+#   repo settings that are easy to miss.
+#
+# Security notes
+#   - Uses pull_request_target so GITHUB_TOKEN can write on Dependabot PRs.
+#     That is only safe because this workflow never checks out or runs PR code.
+#     Do not add an actions/checkout step to this file.
+#   - No secrets beyond the built-in GITHUB_TOKEN. No AI, no API keys.
+#
+# If CI fails and is later re-run and passes, this workflow will not notice.
+# Re-run this workflow from the PR's Checks tab, or comment `@dependabot rebase`.
+
+name: Dependabot auto-merge
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+
+env:
+  # CI jobs that must run and pass, comma-separated, as they appear in the PR's
+  # checks list. Any other check that runs on the commit must also pass.
+  CI_CHECKS: ci
+  # Workflow file to start after merging, e.g. deploy.yml. Leave empty for none.
+  # It must accept `workflow_dispatch`.
+  DEPLOY_WORKFLOW: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+  actions: write
+
+concurrency:
+  group: dependabot-auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]'
+    steps:
+      - name: Fetch Dependabot metadata
+        id: meta
+        # v3.1.0, pinned by commit SHA
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98
+
+      - name: Decide
+        id: decide
+        env:
+          UPDATE_TYPE: ${{ steps.meta.outputs.update-type }}
+          DEPS: ${{ steps.meta.outputs.dependency-names }}
+        run: |
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch|version-update:semver-minor)
+              echo "eligible=true" >> "$GITHUB_OUTPUT"
+              echo "Eligible: $DEPS ($UPDATE_TYPE)" ;;
+            *)
+              echo "eligible=false" >> "$GITHUB_OUTPUT"
+              echo "Not eligible, leaving for a human: $DEPS ($UPDATE_TYPE)" ;;
+          esac
+
+      - name: Wait for CI on the head commit
+        if: steps.decide.outputs.eligible == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          SELF: ${{ github.job }}
+        run: |
+          # Only check runs created by GitHub Actions count, so another app cannot
+          # post a passing check with a required name. Our own job is ignored.
+          # For each check name, the most recently created run is the one that counts.
+          IFS=',' read -ra required <<< "$CI_CHECKS"
+          for _ in $(seq 1 75); do   # up to 25 minutes
+            sleep 20
+            runs=$(gh api --paginate "repos/$REPO/commits/$SHA/check-runs?per_page=100" \
+              --jq '.check_runs[] | select(.app.slug == "github-actions")
+                    | [.name, .status, (.conclusion // ""), .id] | @tsv' \
+              | sort -t$'\t' -k1,1 -k4,4n | awk -F'\t' -v self="$SELF" '$1 != self { last[$1] = $2 " " $3 }
+                END { for (n in last) print n "\t" last[n] }')
+            echo "$runs" | sed 's/^/  /'
+            missing=0
+            for name in "${required[@]}"; do
+              name=$(echo "$name" | xargs)
+              echo "$runs" | grep -q "^$name	" || { echo "Waiting for '$name' to start"; missing=1; }
+            done
+            if echo "$runs" | grep -qE '	completed (failure|cancelled|timed_out|action_required|startup_failure|stale)$'; then
+              echo "::error::A check failed on $SHA. Not merging."; exit 1
+            fi
+            if [ "$missing" -eq 0 ] && ! echo "$runs" | grep -qvE '	completed (success|skipped|neutral)$'; then
+              echo "All checks passed on $SHA."; exit 0
+            fi
+          done
+          echo "::error::Timed out waiting for checks. Is CI_CHECKS right?"
+          exit 1
+
+      - name: Merge
+        if: steps.decide.outputs.eligible == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # --match-head-commit refuses the merge if the PR has moved on since CI ran.
+          gh pr merge "$PR_URL" --squash --match-head-commit "$SHA"
+
+      - name: Deploy
+        if: steps.decide.outputs.eligible == 'true' && env.DEPLOY_WORKFLOW != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          BASE: ${{ github.event.pull_request.base.ref }}
+        run: gh workflow run "$DEPLOY_WORKFLOW" --repo "$REPO" --ref "$BASE"
