@@ -1,0 +1,16 @@
+# Only what the image needs: pyproject.toml, uv.lock, README.md, src/ and the Audiveris
+# install script. Everything else stays out.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+!scripts/install-audiveris.sh
+# Never ship these, even from inside src/.
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+**/.ruff_cache
+**/.venv
+**/data
+**/.git

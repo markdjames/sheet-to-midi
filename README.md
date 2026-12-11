@@ -18,7 +18,7 @@ produce more errors.
 ## Running locally
 
 Needs [uv](https://docs.astral.sh/uv/) and Linux x86_64 (Audiveris is installed from its Ubuntu
-package; on other systems use the Docker image once it exists).
+package; on other systems, [run it with Docker](#run-with-docker)).
 
 ```sh
 export AUDIVERIS_BIN="$(scripts/install-audiveris.sh)"
@@ -75,13 +75,42 @@ Every response carries `X-Content-Type-Options: nosniff` and a Content-Security-
 allows only the app's own files (FastAPI's `/docs` and `/redoc` are left without it, since they
 load from a CDN), and everything under `/api/jobs` carries `Cache-Control: no-store`.
 
+## Run with Docker
+
+The image holds the app and Audiveris, and runs on any container host.
+
+```sh
+docker build --platform linux/amd64 -t sheet-to-midi .
+docker run -d --name sheet-to-midi -p 8000:8000 -v sheet-to-midi-data:/data sheet-to-midi
+```
+
+Then open http://localhost:8000/. Settings are passed as environment variables
+(`-e RETENTION_MINUTES=30`); see [Settings](#settings).
+
+- **linux/amd64 only.** Audiveris is installed from its x86_64 Ubuntu package, so the build
+  refuses any other platform rather than make an image that can't recognise anything. On Apple
+  Silicon the image runs under emulation: turn on Docker Desktop's "Use Rosetta for
+  x86_64/amd64 emulation" (Settings → General), or it falls back to QEMU, which is much
+  slower.
+- **Jobs are kept in the `/data` volume.** The app runs as user `app` (uid 10001), so a host
+  directory mounted there must be writable by that uid (`chown 10001 <dir>`); a named volume,
+  as above, needs nothing.
+- **Health check.** `GET /health` answers `200` when the Audiveris launcher exists and may be
+  run and `DATA_DIR` is writable, and `503` naming the check that failed otherwise, so Docker
+  marks the container unhealthy. It never starts Audiveris itself.
+- **Hardware.** At least 2 GB of RAM, and 1–2 CPUs for each job recognised at once
+  (`MAX_CONCURRENT_JOBS`). Audiveris takes 10–30 seconds a page, more under emulation; raise
+  `AUDIVERIS_MAX_HEAP` with the memory for dense scores.
+
 ## Settings
 
 Everything is set with environment variables. The defaults suit a small server running one
-instance of the app.
+instance of the app. The Docker image sets `DATA_DIR` to `/data` and `AUDIVERIS_BIN` to its own
+Audiveris.
 
 | Variable | Default | What it does |
 | --- | --- | --- |
+| `PORT` | `8000` | The port the Docker image listens on. Running locally, `uvicorn --port` sets it instead. |
 | `DATA_DIR` | `./data` | Where jobs are kept, one directory each. |
 | `AUDIVERIS_BIN` | `Audiveris` on `PATH` | The Audiveris launcher. |
 | `OMR_ENGINE` | `audiveris` | The recognition engine; Audiveris is the only one. |
