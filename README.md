@@ -50,7 +50,30 @@ for the job answers 429. The upload's own `tempo_bpm` and `instrument_program` c
 only: the MusicXML download keeps the score's own tempo and instruments. Jobs are kept under
 `DATA_DIR` (see [Settings](#settings)).
 Run one server process per `DATA_DIR`: on startup it fails any job a previous run left unfinished.
-Job directories are kept until you delete them; nothing cleans them up yet.
+
+### What is kept, and for how long
+
+A job's directory holds the upload, its page images, the MusicXML, the MIDI and Audiveris's log.
+It is deleted `RETENTION_MINUTES` after the job finishes (or fails): the app looks for expired
+jobs at startup and every five minutes, so a job may outlast its retention by up to that much.
+An expired job answers `410 Gone` with "This result has expired, please upload again." For
+seven days it leaves an empty file named after its ID in `DATA_DIR/jobs/.expired/`, which is
+what tells an expired job from one that never existed; nothing of the upload is in it.
+
+`DELETE /api/jobs/<id>` deletes a job's files at once and answers `204`. A job that is still
+being recognised isn't cancelled: it answers `202`, disappears from the API straight away, and
+its files are deleted as soon as its current stage ends, which may take up to `OMR_TIMEOUT_S`
+per page. A queued job is deleted at once and never runs. A deleted job answers `404`.
+
+The app logs job IDs, upload sizes, page counts, durations and outcomes, never the uploaded
+file's name or contents; a failed job's traceback and Audiveris's log tail are logged only at
+DEBUG level. Audiveris's logs stay in the job's directory and are deleted with it: the one the
+app captures, and the one Audiveris keeps in its cache folder, which the app points into the job
+with `XDG_CACHE_HOME`.
+
+Every response carries `X-Content-Type-Options: nosniff` and a Content-Security-Policy that
+allows only the app's own files (FastAPI's `/docs` and `/redoc` are left without it, since they
+load from a CDN), and everything under `/api/jobs` carries `Cache-Control: no-store`.
 
 ## Settings
 
@@ -73,6 +96,7 @@ instance of the app.
 | `MAX_PAGES` | `20` | Most pages in a PDF. |
 | `MAX_IMAGE_PIXELS` | `60000000` | Most pixels in an uploaded image (refused from its header, before decoding) or a rendered PDF page (rendered at a lower DPI to fit). Also Pillow's own `MAX_IMAGE_PIXELS`. |
 | `MAX_PAGE_INCHES` | `50` | Longest side of a PDF page, in inches. |
+| `RETENTION_MINUTES` | `60` | How long a finished job's files are kept before they are deleted. The upload page states it. |
 
 `GET /api/config` returns this deployment's upload limits as JSON, and the upload page is
 filled in with the same values.

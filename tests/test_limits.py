@@ -487,4 +487,12 @@ def test_config_reports_this_deployments_limits(tmp_path):
         "max_page_inches": 50,
         "rate_limit_per_hour": 7,
         "max_queued_jobs": 10,
+        "retention_minutes": 60,
     }
+
+
+def test_audiverises_own_log_goes_where_the_engine_points_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_CACHE_HOME", "/home/someone/.cache")
+    engine = AudiverisEngine("audiveris", 30)
+    assert engine.environment(tmp_path / "cache")["XDG_CACHE_HOME"] == str(tmp_path / "cache")
+    assert engine.environment()["XDG_CACHE_HOME"] == "/home/someone/.cache"

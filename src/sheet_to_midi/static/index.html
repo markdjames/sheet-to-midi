@@ -14,6 +14,7 @@
 
       <section id="choose" aria-labelledby="choose-heading">
         <h2 id="choose-heading" class="visually-hidden">Choose a file</h2>
+        <p id="notice" class="notice" hidden></p>
         <p class="field pages-field">
           <label for="pages-choice">Pages <span class="optional">(optional)</span></label>
           <input id="pages-choice" name="pages" type="text" inputmode="numeric" autocomplete="off"
@@ -109,16 +110,34 @@
           <div id="original" class="original" hidden></div>
         </section>
 
-        <button type="button" class="button secondary again">Convert another file</button>
+        <div class="finish">
+          <button type="button" class="button secondary again">Convert another file</button>
+          <button type="button" id="delete" class="button secondary">Delete my files</button>
+        </div>
+        <p id="delete-message" class="player-message" role="status"></p>
       </section>
 
       <section id="failed" aria-labelledby="failed-heading" hidden>
         <h2 id="failed-heading" tabindex="-1">That didn't work</h2>
         <p id="error" class="error"></p>
-        <button type="button" class="button again">Try another file</button>
+        <div class="finish">
+          <button type="button" class="button again">Try another file</button>
+          <button type="button" id="delete-failed" class="button secondary" hidden>Delete my files</button>
+        </div>
+        <p id="delete-failed-message" class="player-message" role="status"></p>
       </section>
 
       <p id="status" class="visually-hidden" role="status" aria-live="polite"></p>
+
+      <footer class="privacy" aria-labelledby="privacy-heading">
+        <h2 id="privacy-heading">Your files</h2>
+        <p>Your file is read on this server and isn't shared with anyone else. It and everything
+          made from it are deleted {{retention}} after the conversion finishes, or straight away
+          when you choose Delete my files.</p>
+        <p>Music recognition by <a href="https://github.com/Audiveris/audiveris">Audiveris</a>,
+          free software under the <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU
+          AGPL-3.0</a> licence.</p>
+      </footer>
     </main>
   </body>
 </html>

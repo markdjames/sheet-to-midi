@@ -65,8 +65,16 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   Audiveris runs under `nice` with its heap capped through `_JAVA_OPTIONS`: the 5.9.0 Linux
   launcher passes `-Xmx8G` itself, which beats `JAVA_TOOL_OPTIONS`. Images over
   `MAX_IMAGE_PIXELS` and PDF pages over `MAX_PAGE_INCHES` are refused in the request.
-- **Not yet handled:** job directories are never deleted, so a public deployment needs
-  retention first. Shutdown drops queued jobs (the
+- **Retention and privacy:** `JobStore.expire` deletes jobs finished more than
+  `RETENTION_MINUTES` ago (run at startup and every `SWEEP_INTERVAL_S` from the lifespan),
+  leaving an empty marker in `jobs/.expired/` so the job answers 410; `DELETE /api/jobs/{id}`
+  deletes at once (204), or flags a running job (`deleting`, 202) so its runner deletes it at
+  the end of the stage. A directory is renamed to `.deleting-<id>` before it is removed.
+  `JobStore` takes a `clock` (and `create_app` passes one) so tests can move time on. Never
+  log the uploaded filename or contents. Audiveris keeps a log of its own in
+  `$XDG_CACHE_HOME`, which `AudiverisEngine` points into the job's `musicxml/cache/`. `SecurityHeaders` adds the CSP, `nosniff` and
+  `no-store` on `/api/jobs`; a vendored script that needs anything beyond `'self'` breaks it.
+- **Not yet handled:** shutdown drops queued jobs (the
   next start fails them as interrupted) but waits for a running one to finish.
   `create_app(settings, engine=...)` takes a `FakeEngine` in tests; use `TestClient` as a
   context manager so the lifespan runs.

@@ -12,6 +12,10 @@ from pathlib import Path
 from sheet_to_midi.omr.base import ENGINE_ERROR, NO_MUSIC, TIMED_OUT, RecognitionFailed
 
 LOG_NAME = "audiveris.log"
+# Audiveris also keeps a log of its own, with every input's path, in the user's cache folder
+# ($XDG_CACHE_HOME/AudiverisLtd/audiveris/log). Pointing XDG_CACHE_HOME here keeps it in the
+# work directory, so it goes when the job does.
+CACHE_DIR_NAME = "cache"
 LOG_TAIL_LINES = 40
 # The Linux launcher's own options set -Xms512m -Xmx8G, and JAVA_TOOL_OPTIONS comes before
 # them, so a heap set there loses. _JAVA_OPTIONS comes after them, and wins.
@@ -42,9 +46,12 @@ class AudiverisEngine:
         prefix = [nice, "-n", str(self.niceness)] if nice else []
         return [*prefix, self.binary, *args]
 
-    def environment(self) -> dict[str, str]:
-        """This process's environment, with the heap cap added after any Java options in it."""
+    def environment(self, cache_dir: Path | None = None) -> dict[str, str]:
+        """This process's environment, with the heap cap added after any Java options in it,
+        and Audiveris's cache (where it writes its own log) in `cache_dir` if given."""
         env = dict(os.environ)
+        if cache_dir is not None:
+            env["XDG_CACHE_HOME"] = str(cache_dir)
         if self.max_heap:
             # -Xms too, so an initial heap set elsewhere can't be larger than the cap.
             initial = self.max_heap
@@ -82,7 +89,7 @@ class AudiverisEngine:
             try:
                 process = subprocess.Popen(
                     self.command([*args, *map(str, pages)]),
-                    env=self.environment(),
+                    env=self.environment(workdir / CACHE_DIR_NAME),
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=subprocess.STDOUT,
