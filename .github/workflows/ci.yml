@@ -20,7 +20,7 @@ jobs:
           enable-cache: true
 
       - name: Cache Audiveris
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/audiveris
           key: audiveris-${{ hashFiles('scripts/install-audiveris.sh') }}
