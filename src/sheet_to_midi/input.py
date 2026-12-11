@@ -12,16 +12,19 @@ from pathlib import Path
 import pypdfium2 as pdfium
 from PIL import Image, ImageOps, UnidentifiedImageError
 
-from sheet_to_midi.config import Settings
+from sheet_to_midi.config import DEFAULT_MAX_IMAGE_PIXELS, Settings
 
 RENDER_DPI = 300
 # Images whose long side is under this are scaled up to TARGET_LONG_SIDE (an A4 page's long
 # side at 300 DPI). Larger images are kept at their own resolution.
 MIN_LONG_SIDE = 1500
 TARGET_LONG_SIDE = 3508
-# A page is kept under this many pixels: a PDF page is rendered at a lower DPI if it is huge,
-# and an image with more is refused before it is decoded. A3 at 300 DPI is about 35 million.
-MAX_PIXELS = 60_000_000
+# A page is kept under settings.max_image_pixels: a PDF page is rendered at a lower DPI if it
+# is big, and an image with more is refused before it is decoded. Pillow's own guard is set to
+# the same limit (by create_app); it refuses outright only at twice its limit, so the check
+# here comes first.
+Image.MAX_IMAGE_PIXELS = DEFAULT_MAX_IMAGE_PIXELS
+POINTS_PER_INCH = 72
 # Image modes holding more than 8 bits per pixel, which would be clipped rather than scaled.
 WIDE_GREY_MODES = ("I", "I;16", "I;16B", "I;16L", "I;16N")
 
@@ -51,6 +54,10 @@ class TooManyPages(InputError):
 
 
 class CorruptFile(InputError):
+    pass
+
+
+class PageTooBig(FileTooLarge):
     pass
 
 
@@ -84,11 +91,11 @@ def check_upload(data: bytes, settings: Settings) -> str:
     kind = detect_type(data)
     if kind == "pdf":
         with _PDFIUM:
-            _open_pdf(data, settings.max_pages).close()
+            _open_pdf(data, settings).close()
     else:
         try:
             with Image.open(io.BytesIO(data)) as opened:
-                _check_pixels(opened)
+                _check_pixels(opened, settings)
         except InputError:
             raise
         except Image.DecompressionBombError as e:
@@ -154,8 +161,8 @@ def prepare_pages(data: bytes, work_dir: Path, settings: Settings) -> list[Path]
     kind = detect_type(data)
     work_dir.mkdir(parents=True, exist_ok=True)
     if kind == "pdf":
-        return _render_pdf(data, work_dir, settings.max_pages)
-    return [_prepare_image(data, work_dir / page_name(1))]
+        return _render_pdf(data, work_dir, settings)
+    return [_prepare_image(data, work_dir / page_name(1), settings)]
 
 
 def _check_size(data: bytes, settings: Settings) -> None:
@@ -166,8 +173,8 @@ def _check_size(data: bytes, settings: Settings) -> None:
         )
 
 
-def _check_pixels(image: Image.Image) -> None:
-    if image.width * image.height > MAX_PIXELS:
+def _check_pixels(image: Image.Image, settings: Settings) -> None:
+    if image.width * image.height > settings.max_image_pixels:
         raise FileTooLarge(
             f"This image is {image.width} x {image.height} pixels, too many to process."
         )
@@ -178,8 +185,9 @@ def page_name(number: int) -> str:
     return f"page-{number:03d}.png"
 
 
-def _open_pdf(data: bytes, max_pages: int) -> pdfium.PdfDocument:
-    """The document, checked for a password and a page count from 1 to max_pages.
+def _open_pdf(data: bytes, settings: Settings) -> pdfium.PdfDocument:
+    """The document, checked for a password, a page count from 1 to settings.max_pages and
+    pages no longer than settings.max_page_inches on either side.
 
     Call with _PDFIUM held, and close the document before releasing it."""
     try:
@@ -190,22 +198,44 @@ def _open_pdf(data: bytes, max_pages: int) -> pdfium.PdfDocument:
                 "This PDF is password protected. Upload a copy without a password."
             ) from e
         raise CorruptFile("This PDF couldn't be read. It may be damaged.") from e
+    max_pages = settings.max_pages
     page_count = len(doc)
     if page_count == 0 or page_count > max_pages:
         doc.close()
         if page_count == 0:
             raise CorruptFile("This PDF has no pages.")
         raise TooManyPages(f"This PDF has {page_count} pages; the limit is {max_pages}.")
+    try:
+        _check_page_sizes(doc, settings.max_page_inches)
+    except BaseException:
+        doc.close()
+        raise
     return doc
 
 
-def _render_pdf(data: bytes, work_dir: Path, max_pages: int) -> list[Path]:
+def _check_page_sizes(doc: pdfium.PdfDocument, max_inches: int) -> None:
+    for index in range(len(doc)):
+        try:
+            width, height = doc.get_page_size(index)
+        except pdfium.PdfiumError as e:
+            raise CorruptFile(f"Page {index + 1} of this PDF couldn't be read.") from e
+        if not (width > 0 and height > 0):
+            raise CorruptFile(f"Page {index + 1} of this PDF has no size.")
+        if max(width, height) > max_inches * POINTS_PER_INCH:
+            inches = f"{width / POINTS_PER_INCH:.0f} x {height / POINTS_PER_INCH:.0f}"
+            raise PageTooBig(
+                f"Page {index + 1} of this PDF is {inches} inches; pages can be at most "
+                f"{max_inches} inches on a side."
+            )
+
+
+def _render_pdf(data: bytes, work_dir: Path, settings: Settings) -> list[Path]:
     with _PDFIUM:
-        return _render_pdf_locked(data, work_dir, max_pages)
+        return _render_pdf_locked(data, work_dir, settings)
 
 
-def _render_pdf_locked(data: bytes, work_dir: Path, max_pages: int) -> list[Path]:
-    doc = _open_pdf(data, max_pages)
+def _render_pdf_locked(data: bytes, work_dir: Path, settings: Settings) -> list[Path]:
+    doc = _open_pdf(data, settings)
     try:
         page_count = len(doc)
         paths: list[Path] = []
@@ -214,7 +244,7 @@ def _render_pdf_locked(data: bytes, work_dir: Path, max_pages: int) -> list[Path
             try:
                 page = doc[index]
                 width, height = page.get_size()
-                scale = _dpi_for(width, height) / 72
+                scale = _dpi_for(width, height, settings.max_image_pixels) / POINTS_PER_INCH
                 page.render(scale=scale, grayscale=True).to_pil().convert("L").save(path)
             except Exception as e:
                 for written in [*paths, path]:
@@ -226,19 +256,19 @@ def _render_pdf_locked(data: bytes, work_dir: Path, max_pages: int) -> list[Path
         doc.close()
 
 
-def _dpi_for(width_pt: float, height_pt: float) -> int:
-    """RENDER_DPI, or less if the page is so big that 300 DPI would exceed MAX_PIXELS."""
-    area_sq_inches = (width_pt / 72) * (height_pt / 72)
+def _dpi_for(width_pt: float, height_pt: float, max_pixels: int) -> int:
+    """RENDER_DPI, or less if the page is so big that 300 DPI would exceed `max_pixels`."""
+    area_sq_inches = (width_pt / POINTS_PER_INCH) * (height_pt / POINTS_PER_INCH)
     if area_sq_inches <= 0:
         return RENDER_DPI
-    max_dpi = int((MAX_PIXELS / area_sq_inches) ** 0.5)
+    max_dpi = int((max_pixels / area_sq_inches) ** 0.5)
     return max(1, min(RENDER_DPI, max_dpi))
 
 
-def _prepare_image(data: bytes, path: Path) -> Path:
+def _prepare_image(data: bytes, path: Path, settings: Settings) -> Path:
     try:
         with Image.open(io.BytesIO(data)) as opened:
-            _check_pixels(opened)
+            _check_pixels(opened, settings)
             opened.load()
             image = ImageOps.exif_transpose(opened)
     except InputError:

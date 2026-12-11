@@ -4,6 +4,7 @@ import contextlib
 import glob
 import os
 import re
+import shutil
 import signal
 import subprocess
 from pathlib import Path
@@ -12,17 +13,50 @@ from sheet_to_midi.omr.base import ENGINE_ERROR, NO_MUSIC, TIMED_OUT, Recognitio
 
 LOG_NAME = "audiveris.log"
 LOG_TAIL_LINES = 40
+# The Linux launcher's own options set -Xms512m -Xmx8G, and JAVA_TOOL_OPTIONS comes before
+# them, so a heap set there loses. _JAVA_OPTIONS comes after them, and wins.
+HEAP_OPTIONS_VAR = "_JAVA_OPTIONS"
+LAUNCHER_INITIAL_HEAP = 512 * 1024 * 1024
+_HEAP_UNITS = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}
 
 
 class AudiverisEngine:
     """Takes the binary and timeout rather than Settings, so tests can point it at a stand-in.
 
     `timeout_s` is per page: the run over all pages may take `timeout_s * len(pages)`.
+    `max_heap` (such as "1g") caps the Java heap, and `niceness` lowers Audiveris's CPU
+    priority with `nice` where there is one; None and 0 leave them as the launcher sets them.
     """
 
-    def __init__(self, binary: str, timeout_s: int) -> None:
+    def __init__(
+        self, binary: str, timeout_s: int, *, max_heap: str | None = None, niceness: int = 0
+    ) -> None:
         self.binary = binary
         self.timeout_s = timeout_s
+        self.max_heap = max_heap
+        self.niceness = niceness
+
+    def command(self, args: list[str]) -> list[str]:
+        """The command line that runs Audiveris with `args`, under `nice` if asked and found."""
+        nice = shutil.which("nice") if self.niceness else None
+        prefix = [nice, "-n", str(self.niceness)] if nice else []
+        return [*prefix, self.binary, *args]
+
+    def environment(self) -> dict[str, str]:
+        """This process's environment, with the heap cap added after any Java options in it."""
+        env = dict(os.environ)
+        if self.max_heap:
+            # -Xms too, so an initial heap set elsewhere can't be larger than the cap.
+            initial = self.max_heap
+            if heap_bytes(self.max_heap) > LAUNCHER_INITIAL_HEAP:
+                initial = f"{LAUNCHER_INITIAL_HEAP // 1024**2}m"
+            options = [
+                env.get(HEAP_OPTIONS_VAR, "").strip(),
+                f"-Xms{initial}",
+                f"-Xmx{self.max_heap}",
+            ]
+            env[HEAP_OPTIONS_VAR] = " ".join(option for option in options if option)
+        return env
 
     def recognise(self, pages: list[Path], workdir: Path) -> list[Path]:
         if not pages:
@@ -40,14 +74,15 @@ class AudiverisEngine:
             for stale in _outputs_for(workdir, stem):
                 stale.unlink()
 
-        args = [self.binary, "-batch", "-transcribe", "-export", "-output", str(workdir)]
+        args = ["-batch", "-transcribe", "-export", "-output", str(workdir)]
         log_path = workdir / LOG_NAME
         with log_path.open("wb") as log:
             # A new session, so a timeout can kill the JVM the launcher starts, not just the
             # launcher.
             try:
                 process = subprocess.Popen(
-                    [*args, *map(str, pages)],
+                    self.command([*args, *map(str, pages)]),
+                    env=self.environment(),
                     stdin=subprocess.DEVNULL,
                     stdout=log,
                     stderr=subprocess.STDOUT,
@@ -70,6 +105,14 @@ class AudiverisEngine:
         if not outputs:
             raise RecognitionFailed(NO_MUSIC, _tail(log_path))
         return outputs
+
+
+def heap_bytes(size: str) -> int:
+    """A Java heap size such as "768m" in bytes."""
+    match = re.fullmatch(r"([0-9]+)([kKmMgG]?)", size)
+    if match is None:
+        raise ValueError(f"{size!r} isn't a heap size such as 1g or 768m.")
+    return int(match[1]) * _HEAP_UNITS[match[2].lower()]
 
 
 def _outputs_for(workdir: Path, stem: str) -> list[Path]:

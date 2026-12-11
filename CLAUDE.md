@@ -57,8 +57,16 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   JSON as every other error; a page that fails to render fails the job.
 - **PDFium is not thread-safe**, even across documents, and PDFs are opened in request threads
   as well as job threads: every pypdfium2 call in `input.py` holds `_PDFIUM`.
-- **Not yet handled:** job directories are never deleted and the job queue has no cap, so a
-  public deployment needs retention and a queue limit first. Shutdown drops queued jobs (the
+- **Abuse limits:** `UploadGate` (app.py) turns an upload away before its body is read: `503`
+  when `JobRunner`'s queue holds `MAX_QUEUED_JOBS`, and `429` with `Retry-After` once the client
+  has made `RATE_LIMIT_PER_HOUR` uploads (`limits.RateLimiter`, in memory; the client is the
+  peer address, or the last `X-Forwarded-For` entry only with `TRUST_PROXY`). The route
+  reserves its queue place with `runner.reserve()`, so two uploads can't both take the last.
+  Audiveris runs under `nice` with its heap capped through `_JAVA_OPTIONS`: the 5.9.0 Linux
+  launcher passes `-Xmx8G` itself, which beats `JAVA_TOOL_OPTIONS`. Images over
+  `MAX_IMAGE_PIXELS` and PDF pages over `MAX_PAGE_INCHES` are refused in the request.
+- **Not yet handled:** job directories are never deleted, so a public deployment needs
+  retention first. Shutdown drops queued jobs (the
   next start fails them as interrupted) but waits for a running one to finish.
   `create_app(settings, engine=...)` takes a `FakeEngine` in tests; use `TestClient` as a
   context manager so the lifespan runs.
@@ -73,6 +81,7 @@ src/sheet_to_midi/
   omr/          OmrEngine protocol, AudiverisEngine, FakeEngine, make_engine
   midi.py       MusicXML files → one joined score → MIDI + score.musicxml (to_midi)
   jobs.py       JobStore (jobs on disk) and JobRunner (background worker threads)
+  limits.py     RateLimiter and client_address for the upload gate
   static/       the upload page (index.html, style.css, app.js)
 tests/          pytest; tests needing Audiveris are marked @pytest.mark.audiveris
 scripts/install-audiveris.sh   pinned Audiveris install (unpacks the .deb; prints the binary path)
