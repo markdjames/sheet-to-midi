@@ -100,7 +100,7 @@ def to_midi(
     merged = out.parent / MERGED_MUSICXML if write_musicxml else None
     if merged is not None:
         try:
-            score.write("musicxml", fp=merged)
+            _write_musicxml(score, merged)
         except Exception as error:
             merged.unlink(missing_ok=True)
             raise ConversionFailed(WRITE_FAILED) from error
@@ -293,6 +293,20 @@ def _apply_instruments(score: stream.Score, program: int | None) -> None:
         for found in list(part.recurse().getElementsByClass(instrument.Instrument)):
             found.activeSite.remove(found)
         part.insert(0, _pitched(program))
+
+
+def _write_musicxml(score: stream.Score, out: Path) -> None:
+    """Write `score` as MusicXML, without music21's notation clean-up if that fails.
+
+    The clean-up pads voices with rests to the bar line and ties what overflows into the same
+    voice of the next measure, and it crashes when a measure is longer than its time signature
+    and that voice isn't in the next measure. Recognised music is already notated, so the
+    clean-up isn't needed.
+    """
+    try:
+        score.write("musicxml", fp=out)
+    except Exception:
+        score.write("musicxml", fp=out, makeNotation=False)
 
 
 def _write_midi(score: stream.Score, out: Path) -> None:
