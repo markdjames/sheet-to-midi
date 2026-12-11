@@ -9,16 +9,17 @@ import pytest
 from fastapi.testclient import TestClient
 from music21 import converter
 
+from sheet_to_midi import jobs as jobs_module
 from sheet_to_midi.app import create_app, download_name
 from sheet_to_midi.config import Settings
-from sheet_to_midi.jobs import INTERRUPTED, UNAVAILABLE, UNEXPECTED, JobStore, Status
-from sheet_to_midi.midi import MidiOptions
+from sheet_to_midi.jobs import INTERRUPTED, UNAVAILABLE, UNEXPECTED, JobStore, NotFinished, Status
+from sheet_to_midi.midi import INSTRUMENT_CHOICES, WRITE_FAILED, ConversionFailed, MidiOptions
 from sheet_to_midi.omr import FakeEngine, RecognitionFailed
 from sheet_to_midi.omr.base import NO_MUSIC
 
 from .conftest import audiveris_bin
 from .test_input import make_pdf
-from .test_midi import programs, tempos_bpm
+from .test_midi import programs, tempos_bpm, write_score
 
 FIXTURES = Path(__file__).parent / "fixtures"
 SCALE_XML = FIXTURES / "c-major-scale.musicxml"
@@ -72,6 +73,9 @@ def test_upload_poll_and_download_both_files(client, tmp_path):
         "stage": None,
         "error": None,
         "pages": 1,
+        "selected_pages": None,
+        "score_tempo_bpm": 100.0,
+        "options": {"tempo_bpm": None, "instrument_program": None},
         "downloads": {
             "midi": f"/api/jobs/{created['id']}/score.mid",
             "musicxml": f"/api/jobs/{created['id']}/score.musicxml",
@@ -81,6 +85,7 @@ def test_upload_poll_and_download_both_files(client, tmp_path):
     midi = client.get(job["downloads"]["midi"])
     assert midi.status_code == 200
     assert midi.headers["content-type"] == "audio/midi"
+    assert midi.headers["cache-control"] == "no-cache"
     assert 'filename="Bach- Minuet in G.mid"' in midi.headers["content-disposition"]
     (tmp_path / "got.mid").write_bytes(midi.content)
     assert pitches(tmp_path / "got.mid") == SCALE
@@ -195,6 +200,236 @@ def test_a_pdf_is_transcribed_page_by_page(client):
     assert (job["status"], job["pages"]) == ("done", 2)
     midi = client.get(job["downloads"]["midi"])
     assert 'filename="Two pages.mid"' in midi.headers["content-disposition"]
+
+
+def test_only_the_selected_pages_are_recognised(tmp_path):
+    engine = FakeEngine(SCALE_XML)
+    with TestClient(create_app(settings(tmp_path), engine=engine)) as client:
+        response = upload_bytes(client, make_pdf(3), "Three pages.pdf", pages="3, 1")
+        assert response.status_code == 202
+        job = wait(client, response.json()["id"])
+    assert job["status"] == "done"
+    assert (job["pages"], job["selected_pages"]) == (3, [1, 3])
+    assert [[page.name for page in call] for call in engine.calls] == [
+        ["page-001.png", "page-003.png"]
+    ]
+    # Every page is still rendered, for the preview of the originals.
+    assert all(
+        client.get(f"/api/jobs/{job['id']}/pages/{n}.png").status_code == 200 for n in (1, 2, 3)
+    )
+
+
+def test_no_page_selection_recognises_every_page(tmp_path):
+    engine = FakeEngine(SCALE_XML)
+    with TestClient(create_app(settings(tmp_path), engine=engine)) as client:
+        job = wait(client, upload_bytes(client, make_pdf(2), "x.pdf", pages=" ").json()["id"])
+    assert (job["status"], job["selected_pages"]) == ("done", None)
+    assert [[page.name for page in call] for call in engine.calls] == [
+        ["page-001.png", "page-002.png"]
+    ]
+
+
+def test_selecting_a_page_the_file_does_not_have_fails_the_job(tmp_path):
+    engine = FakeEngine(SCALE_XML)
+    with TestClient(create_app(settings(tmp_path), engine=engine)) as client:
+        job = wait(client, upload_bytes(client, make_pdf(2), "x.pdf", pages="1-3").json()["id"])
+    assert job["status"] == "failed"
+    assert job["error"] == "This file has 2 pages, so page 3 isn't in it."
+    assert engine.calls == []
+
+
+@pytest.mark.parametrize("pages", ["one", "1-", "2-1", "0", "1,,2", "1;2", "21"])
+def test_a_malformed_page_selection_is_refused_in_the_request(client, pages):
+    response = upload(client, pages=pages)
+    assert response.status_code == 400
+    assert response.json()["detail"]
+
+
+def remake(client: TestClient, job_id: str, body: object):
+    return client.post(f"/api/jobs/{job_id}/midi", json=body)
+
+
+def test_the_midi_is_made_again_without_recognition_or_touching_the_musicxml(tmp_path):
+    engine = FakeEngine(SCALE_XML)
+    app = create_app(settings(tmp_path), engine=engine)
+    with TestClient(app) as client:
+        job_id = wait(client, upload(client).json()["id"])["id"]
+        musicxml = client.get(f"/api/jobs/{job_id}/score.musicxml").content
+        assert tempos_bpm(app.state.jobs.midi(job_id)) == [100.0]
+        assert set(programs(app.state.jobs.midi(job_id))) == {0}
+
+        response = remake(client, job_id, {"tempo_bpm": 63, "instrument_program": 73})
+        assert response.status_code == 200
+        assert response.json()["options"] == {"tempo_bpm": 63.0, "instrument_program": 73}
+        assert response.json()["score_tempo_bpm"] == 100.0
+        midi = tmp_path / "remade.mid"
+        midi.write_bytes(client.get(f"/api/jobs/{job_id}/score.mid").content)
+        assert tempos_bpm(midi) == [63.0]
+        assert set(programs(midi)) == {73}
+        assert pitches(midi) == SCALE
+        assert client.get(f"/api/jobs/{job_id}/score.musicxml").content == musicxml
+
+        # Null goes back to the score's own tempo and instrument.
+        response = remake(client, job_id, {"tempo_bpm": None, "instrument_program": None})
+        assert response.status_code == 200
+        assert client.get(f"/api/jobs/{job_id}").json()["options"] == {
+            "tempo_bpm": None,
+            "instrument_program": None,
+        }
+        assert tempos_bpm(app.state.jobs.midi(job_id)) == [100.0]
+        assert set(programs(app.state.jobs.midi(job_id))) == {0}
+        assert client.get(f"/api/jobs/{job_id}/score.musicxml").content == musicxml
+    assert len(engine.calls) == 1
+    assert [p.name for p in app.state.jobs.dir(job_id).iterdir() if p.name.startswith(".")] == []
+
+
+def test_upload_options_change_only_the_midi_so_keep_original_restores_the_score(tmp_path):
+    source = write_score(tmp_path / "own.musicxml", ["C4", "D4", "E4", "F4"], bpm=72)
+    app = create_app(settings(tmp_path), engine=FakeEngine(source))
+    with TestClient(app) as client:
+        job = wait(client, upload(client, tempo_bpm="150", instrument_program="56").json()["id"])
+        assert job["status"] == "done"
+        assert job["score_tempo_bpm"] == 72.0
+        assert job["options"] == {"tempo_bpm": 150.0, "instrument_program": 56}
+        assert tempos_bpm(app.state.jobs.midi(job["id"])) == [150.0]
+        assert set(programs(app.state.jobs.midi(job["id"]))) == {56}
+
+        response = remake(client, job["id"], {"tempo_bpm": None, "instrument_program": None})
+        assert response.status_code == 200
+    midi = app.state.jobs.midi(job["id"])
+    assert tempos_bpm(midi) == [72.0]
+    # The score's own instrument (a flute in write_score) comes back, not the upload's trumpet.
+    assert set(programs(midi)) == {73}
+
+
+def test_a_remake_that_fails_keeps_the_midi_from_before(client, tmp_path, monkeypatch):
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    before = client.get(f"/api/jobs/{job_id}/score.mid").content
+
+    def broken(*_args, **_kwargs):
+        raise ConversionFailed(WRITE_FAILED)
+
+    monkeypatch.setattr(jobs_module, "to_midi", broken)
+    response = remake(client, job_id, {"tempo_bpm": 90})
+    assert response.status_code == 422
+    assert response.json()["detail"] == WRITE_FAILED
+    assert client.get(f"/api/jobs/{job_id}/score.mid").content == before
+    assert client.get(f"/api/jobs/{job_id}").json()["options"]["tempo_bpm"] is None
+    job_dir = tmp_path / "data" / "jobs" / job_id
+    assert [p.name for p in job_dir.iterdir() if p.name.startswith(".")] == []
+
+
+def test_a_remake_already_running_is_refused_not_waited_for(client, tmp_path, monkeypatch):
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    started = threading.Event()
+    release = threading.Event()
+    real = jobs_module.to_midi
+
+    def slow(*args, **kwargs):
+        started.set()
+        release.wait(10)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(jobs_module, "to_midi", slow)
+    results = []
+    first = threading.Thread(
+        target=lambda: results.append(remake(client, job_id, {"tempo_bpm": 90}).status_code)
+    )
+    first.start()
+    assert started.wait(10)
+    second = remake(client, job_id, {"tempo_bpm": 120})
+    assert second.status_code == 429
+    assert second.headers["retry-after"] == "2"
+    release.set()
+    first.join(10)
+    assert results == [200]
+    assert remake(client, job_id, {"tempo_bpm": 120}).status_code == 200
+
+
+def test_at_most_a_few_remakes_run_at_once(tmp_path, monkeypatch):
+    store = JobStore(tmp_path / "jobs")
+    monkeypatch.setattr(jobs_module, "MAX_REMAKES", 1)
+    busy = store.create(b"x", "a.png", MidiOptions())
+    other = store.create(b"x", "b.png", MidiOptions())
+    store._remaking.add(busy.id)
+    with pytest.raises(jobs_module.Busy):
+        store.remake_midi(other.id, MidiOptions())
+    store._remaking.clear()
+    with pytest.raises(NotFinished):
+        store.remake_midi(other.id, MidiOptions())
+    assert store._remaking == set()
+
+
+def test_a_large_midi_options_body_is_refused(client):
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    big = b'{"tempo_bpm": 90' + b" " * 5000 + b"}"
+    response = client.post(f"/api/jobs/{job_id}/midi", content=big)
+    assert response.status_code == 413
+
+    def chunks():
+        yield b'{"tempo_bpm": 90'
+        yield b" " * 5000
+        yield b"}"
+
+    response = client.post(f"/api/jobs/{job_id}/midi", content=chunks())
+    assert response.status_code == 413
+
+
+def test_every_offered_instrument_can_be_chosen(client, tmp_path):
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    for program in INSTRUMENT_CHOICES:
+        assert remake(client, job_id, {"instrument_program": program}).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"tempo_bpm": 19},
+        {"tempo_bpm": 301},
+        {"tempo_bpm": "90"},
+        {"tempo_bpm": True},
+        {"instrument_program": 1},
+        {"instrument_program": 128},
+        {"instrument_program": "0"},
+        {"instrument_program": 0.0},
+        {"instrument_program": False},
+        {"tempo": 90},
+        [90, 0],
+        "90",
+        None,
+    ],
+)
+def test_bad_midi_options_are_refused(client, body):
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    response = remake(client, job_id, body)
+    assert response.status_code == 400
+    assert response.json()["detail"]
+
+
+def test_a_body_that_is_not_json_is_refused(client):
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    response = client.post(f"/api/jobs/{job_id}/midi", content=b"tempo=90")
+    assert response.status_code == 400
+
+
+@pytest.mark.parametrize("bpm", [20, 300, 87.5])
+def test_tempo_limits_are_inclusive(client, bpm):
+    job_id = wait(client, upload(client).json()["id"])["id"]
+    assert remake(client, job_id, {"tempo_bpm": bpm}).status_code == 200
+
+
+def test_the_midi_of_an_unfinished_job_is_not_made_again(tmp_path):
+    store = JobStore(tmp_path / "data" / "jobs")
+    job = store.create(SCALE_PNG.read_bytes(), "x.png", MidiOptions())
+    client = TestClient(create_app(settings(tmp_path), engine=FakeEngine(SCALE_XML)))
+    assert remake(client, job.id, {"tempo_bpm": 90}).status_code == 409
+    with pytest.raises(NotFinished):
+        store.remake_midi(job.id, MidiOptions(tempo_bpm=90))
+
+
+@pytest.mark.parametrize("job_id", ["nope", "A" * 22, "..%2F..%2Fetc"])
+def test_the_midi_of_an_unknown_job_is_not_found(client, job_id):
+    assert remake(client, job_id, {"tempo_bpm": 90}).status_code == 404
 
 
 def test_too_many_pages_is_refused_in_the_request(tmp_path):

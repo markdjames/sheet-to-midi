@@ -103,3 +103,27 @@ def test_the_template_is_never_served_unfilled(client):
     assert response.status_code == 200
     assert "{{" not in response.text
     assert "up to 7 MB" in response.text
+
+
+def test_the_instrument_list_is_the_one_the_server_accepts(client):
+    from sheet_to_midi.midi import INSTRUMENT_CHOICES
+
+    page = client.get("/").text
+    select = re.search(r'<select id="instrument">(.*?)</select>', page, re.S)
+    assert select is not None
+    options = re.findall(r'<option value="([0-9]*)">([^<]+)</option>', select.group(1))
+    assert options[0] == ("", "Keep original")
+    assert {int(value): name for value, name in options[1:]} == INSTRUMENT_CHOICES
+
+
+def test_the_tempo_control_has_the_servers_limits(client):
+    from sheet_to_midi.midi import TEMPO_CHOICE_MAX_BPM, TEMPO_CHOICE_MIN_BPM
+
+    page = client.get("/").text
+    assert f'min="{TEMPO_CHOICE_MIN_BPM}" max="{TEMPO_CHOICE_MAX_BPM}"' in page
+
+
+def test_the_page_has_a_labelled_pages_field(client):
+    page = client.get("/").text
+    assert '<label for="pages-choice">' in page
+    assert 'id="pages-choice" name="pages"' in page

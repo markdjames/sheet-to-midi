@@ -8,6 +8,7 @@ from sheet_to_midi.midi import (
     MERGED_MUSICXML,
     ConversionFailed,
     MidiOptions,
+    score_tempo_bpm,
     to_midi,
 )
 
@@ -342,3 +343,53 @@ def test_measure_numbers_follow_the_longest_part_on_a_page(tmp_path):
     # The scale on page 2 starts after both of page 1's lower measures, not at 2.
     assert lower == [1, 2, 3, 4]
     assert upper[-2:] == [3, 4]
+
+
+def test_the_joined_musicxml_can_be_left_unwritten(tmp_path):
+    out = to_midi([SCALE_XML], tmp_path / "out.mid", write_musicxml=False)
+    assert out.is_file()
+    assert not (tmp_path / MERGED_MUSICXML).exists()
+
+
+def test_a_joined_score_can_be_made_into_midi_again(tmp_path):
+    to_midi([SCALE_XML], tmp_path / "first" / "out.mid")
+    joined = tmp_path / "first" / MERGED_MUSICXML
+    out = to_midi(
+        [joined],
+        tmp_path / "again.mid",
+        MidiOptions(tempo_bpm=140, instrument_program=19),
+        write_musicxml=False,
+    )
+    assert pitches(out) == SCALE
+    assert tempos_bpm(out) == [140]
+    assert set(programs(out)) == {19}
+
+
+def test_score_tempo_is_the_first_mark(tmp_path):
+    assert score_tempo_bpm(write_score(tmp_path / "s.musicxml", ["C4"], bpm=72)) == 72
+
+
+def test_score_tempo_is_none_without_a_mark_or_a_score(tmp_path):
+    assert score_tempo_bpm(SCALE_XML) is None
+    broken = tmp_path / "broken.musicxml"
+    broken.write_text("not music")
+    assert score_tempo_bpm(broken) is None
+
+
+def test_options_change_the_midi_but_not_the_joined_musicxml(tmp_path):
+    source = write_score(tmp_path / "s.musicxml", ["C4", "D4"], bpm=72)
+    to_midi([source], tmp_path / "out.mid", MidiOptions(tempo_bpm=150, instrument_program=56))
+    joined = tmp_path / MERGED_MUSICXML
+    assert score_tempo_bpm(joined) == 72
+    instruments = (
+        converter.parse(joined, forceSource=True)
+        .recurse()
+        .getElementsByClass(instrument.Instrument)
+    )
+    assert {found.midiProgram for found in instruments} == {73}
+    assert tempos_bpm(tmp_path / "out.mid") == [150]
+
+
+def test_the_joined_musicxml_carries_the_default_tempo_when_the_score_has_none(tmp_path):
+    to_midi([SCALE_XML], tmp_path / "out.mid", MidiOptions(tempo_bpm=60))
+    assert score_tempo_bpm(tmp_path / MERGED_MUSICXML) == DEFAULT_TEMPO_BPM

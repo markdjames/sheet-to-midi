@@ -10,6 +10,21 @@ from music21 import converter, instrument, layout, note, stream, tempo
 MERGED_MUSICXML = "score.musicxml"
 DEFAULT_TEMPO_BPM = 100
 
+# What the result page offers for changing the MIDI after recognition.
+TEMPO_CHOICE_MIN_BPM = 20
+TEMPO_CHOICE_MAX_BPM = 300
+# General MIDI programs, counted from 0.
+INSTRUMENT_CHOICES = {
+    0: "Piano",
+    48: "Strings",
+    73: "Flute",
+    71: "Clarinet",
+    56: "Trumpet",
+    24: "Guitar",
+    19: "Organ",
+    52: "Choir aahs",
+}
+
 UNREADABLE = "The recognised music couldn't be read. Try a clearer scan of a printed score."
 NO_NOTES = "No notes were found in this file. Try a clearer scan of a printed score."
 WRITE_FAILED = "The MIDI file couldn't be written from this score. Try another file."
@@ -49,12 +64,20 @@ class MidiOptions:
             )
 
 
-def to_midi(musicxml: list[Path], out: Path, options: MidiOptions | None = None) -> Path:
+def to_midi(
+    musicxml: list[Path],
+    out: Path,
+    options: MidiOptions | None = None,
+    *,
+    write_musicxml: bool = True,
+) -> Path:
     """Join MusicXML files, in order, into one score and write it to `out` as MIDI.
 
     Parts are matched by position across files; a file with fewer parts leaves the missing
-    ones resting for its length. The joined score is also written next to `out` as
-    `score.musicxml`. Raises ConversionFailed if a file can't be parsed or there are no notes.
+    ones resting for its length. Unless `write_musicxml` is False, the joined score is also
+    written next to `out` as `score.musicxml`, with its own tempo and instruments: `options`
+    change the MIDI alone. Raises ConversionFailed if a file can't be
+    parsed or there are no notes.
     """
     options = options or MidiOptions()
     if not musicxml:
@@ -64,23 +87,56 @@ def to_midi(musicxml: list[Path], out: Path, options: MidiOptions | None = None)
         score = _join(pages)
         if not any(True for _ in score.recurse().notes):
             raise ConversionFailed(NO_NOTES)
-        _apply_tempo(score, options.tempo_bpm)
-        _apply_instruments(score, options.instrument_program)
+        # The score's own tempo, or the default, is written into the MusicXML; the options
+        # change only the MIDI, so the MusicXML stays as recognised and can be played again
+        # with other options.
+        _apply_tempo(score, None)
     except ConversionFailed:
         raise
     except Exception as error:
         raise ConversionFailed(UNREADABLE) from error
 
     out.parent.mkdir(parents=True, exist_ok=True)
-    merged = out.parent / MERGED_MUSICXML
+    merged = out.parent / MERGED_MUSICXML if write_musicxml else None
+    if merged is not None:
+        try:
+            score.write("musicxml", fp=merged)
+        except Exception as error:
+            merged.unlink(missing_ok=True)
+            raise ConversionFailed(WRITE_FAILED) from error
     try:
-        score.write("musicxml", fp=merged)
+        if options.tempo_bpm is not None:
+            _apply_tempo(score, options.tempo_bpm)
+        _apply_instruments(score, options.instrument_program)
+    except Exception as error:
+        if merged is not None:
+            merged.unlink(missing_ok=True)
+        raise ConversionFailed(UNREADABLE) from error
+    try:
         score.write("midi", fp=out)
     except Exception as error:
-        merged.unlink(missing_ok=True)
+        if merged is not None:
+            merged.unlink(missing_ok=True)
         out.unlink(missing_ok=True)
         raise ConversionFailed(WRITE_FAILED) from error
     return out
+
+
+def score_tempo_bpm(musicxml: Path) -> float | None:
+    """The tempo a score starts at, in quarter notes a minute, or None if it has no mark."""
+    try:
+        score = converter.parse(musicxml, forceSource=True)
+        marks = sorted(
+            score.recurse().getElementsByClass(tempo.MetronomeMark),
+            key=lambda mark: mark.getOffsetInHierarchy(score),
+        )
+        for mark in marks:
+            bpm = mark.getQuarterBPM()
+            if bpm is not None and math.isfinite(bpm) and bpm > 0:
+                return float(bpm)
+    except Exception:
+        return None
+    return None
 
 
 def _parse(path: Path) -> list[stream.Score]:

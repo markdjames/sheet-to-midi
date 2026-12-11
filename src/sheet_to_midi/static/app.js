@@ -18,6 +18,8 @@
   const NO_PREVIEW = "Couldn't draw a preview of this score. You can still download it.";
   const NO_PLAYBACK = "Couldn't load the MIDI for playback. You can still download it.";
   const NO_AUDIO = "This browser can't play audio.";
+  const TEMPO_MIN = 20;
+  const TEMPO_MAX = 300;
 
   const $ = (id) => document.getElementById(id);
   const body = document.body;
@@ -85,8 +87,10 @@
     stopPolling();
     player.clear();
     preview.clear();
+    midiOptions.clear();
     setHash(null);
     input.value = "";
+    $("pages-choice").value = "";
     lastAnnounced = "";
     $("status").textContent = "";
     show("choose");
@@ -104,6 +108,7 @@
   function showDone(job) {
     $("download-midi").href = job.downloads.midi;
     $("download-musicxml").href = job.downloads.musicxml;
+    midiOptions.load(job, generation);
     // Focus moves to the "Your music is ready" heading, which is read out; don't say it twice.
     lastAnnounced = "";
     $("status").textContent = "";
@@ -135,6 +140,12 @@
   }
 
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+  // The pages that were recognised: the ones chosen, or every page.
+  function recognisedPages(job) {
+    if (Array.isArray(job.selected_pages)) return job.selected_pages;
+    return Array.from({ length: job.pages || 0 }, (_, index) => index + 1);
+  }
 
   // A sentence describing the score, from the MusicXML itself: it is the preview's text
   // alternative, and still says something when the drawing fails.
@@ -196,7 +207,8 @@
 
     async function load(job, run) {
       clear();
-      for (let page = 1; page <= (job.pages || 0); page += 1) {
+      const pages = recognisedPages(job);
+      for (const page of pages) {
         const image = document.createElement("img");
         image.src = `/api/jobs/${encodeURIComponent(job.id)}/pages/${page}.png`;
         image.alt = `Page ${page} of ${job.pages} of your upload`;
@@ -210,7 +222,7 @@
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         xml = await response.text();
         if (run !== generation) return;
-        summary.textContent = describeScore(xml, job.pages) || NO_PREVIEW;
+        summary.textContent = describeScore(xml, pages.length) || NO_PREVIEW;
         await loadScript(VENDOR.osmd);
         if (run !== generation) return;
         const instance = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(score, {
@@ -232,7 +244,7 @@
         dispose(drawing);
         drawing = null;
         score.replaceChildren();
-        const described = xml ? describeScore(xml, job.pages) : null;
+        const described = xml ? describeScore(xml, pages.length) : null;
         summary.textContent = described ? `${NO_PREVIEW} ${described}` : NO_PREVIEW;
       }
     }
@@ -266,6 +278,7 @@
     let voices = new Set();
     let starting = false; // waiting for the audio context to resume
     let session = 0; // bumped by stop and clear, so a start they overtake gives up
+    let loading = 0; // bumped per load, so only the latest load's MIDI is kept
 
     const clock = (seconds) => {
       const whole = Math.max(0, Math.floor(seconds));
@@ -418,18 +431,20 @@
 
     async function load(url, run) {
       clear();
+      loading += 1;
+      const mine = loading;
       message.textContent = "Loading the MIDI…";
       try {
         const [response] = await Promise.all([fetch(url, { cache: "no-store" }), loadScript(VENDOR.midi)]);
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const midi = new window.Midi(await response.arrayBuffer());
-        if (run !== generation) return;
+        if (run !== generation || mine !== loading) return;
         notes = midi.tracks
           .flatMap((track) => (track.channel === 9 ? [] : track.notes))
           .sort((a, b) => a.time - b.time);
         duration = notes.reduce((end, note) => Math.max(end, note.time + note.duration), 0);
       } catch {
-        if (run === generation) message.textContent = NO_PLAYBACK;
+        if (run === generation && mine === loading) message.textContent = NO_PLAYBACK;
         return;
       }
       message.textContent = "";
@@ -454,6 +469,106 @@
       if (wasPlaying) play();
     });
 
+    return { load, clear };
+  })();
+
+  // The tempo and instrument controls: a change makes the MIDI again on the server, from the
+  // recognised MusicXML, and the player reloads it. One request is in flight at a time; changes
+  // made meanwhile are sent together once it returns, so the last choice is the one kept.
+  const midiOptions = (() => {
+    const tempoInput = $("tempo");
+    const instrument = $("instrument");
+    const message = $("options-message");
+    const clamp = (bpm) => Math.min(TEMPO_MAX, Math.max(TEMPO_MIN, Math.round(bpm)));
+    let job = null;
+    let run = 0;
+    let scoreTempo = null; // the score's own tempo, as the control shows it
+    let tempoChoice = null; // the tempo asked for; null keeps the score's own
+    let busy = false;
+    let pending = false;
+
+    function clear() {
+      job = null;
+      pending = false;
+      tempoInput.value = "";
+      instrument.value = "";
+      message.textContent = "";
+    }
+
+    function load(next, generationRun) {
+      clear();
+      job = next;
+      run = generationRun;
+      const own = Number(next.score_tempo_bpm);
+      scoreTempo = next.score_tempo_bpm != null && Number.isFinite(own) && own > 0 ? clamp(own) : null;
+      const chosen = next.options && next.options.tempo_bpm;
+      // A tempo from the upload may be outside what the control offers.
+      tempoChoice = chosen != null ? clamp(chosen) : null;
+      const shown = tempoChoice != null ? tempoChoice : scoreTempo;
+      tempoInput.value = shown != null ? String(shown) : "";
+      const program = next.options && next.options.instrument_program;
+      instrument.value = program != null ? String(program) : "";
+      // A program the list doesn't offer (from an older API call) shows as "Keep original".
+      if (instrument.selectedIndex < 0) instrument.value = "";
+    }
+
+    function tempoChanged() {
+      if (!job) return;
+      const text = tempoInput.value.trim();
+      if (text === "") {
+        tempoChoice = null;
+        if (scoreTempo != null) tempoInput.value = String(scoreTempo);
+      } else {
+        const bpm = Number(text);
+        if (!Number.isFinite(bpm) || bpm < TEMPO_MIN || bpm > TEMPO_MAX) {
+          message.textContent = `Tempo must be from ${TEMPO_MIN} to ${TEMPO_MAX} beats a minute.`;
+          return;
+        }
+        tempoChoice = bpm;
+      }
+      send();
+    }
+
+    async function send() {
+      if (!job) return;
+      if (busy) {
+        pending = true;
+        return;
+      }
+      const current = job;
+      const mine = run;
+      busy = true;
+      message.textContent = "Updating the MIDI…";
+      let text = "MIDI updated.";
+      let updated = false;
+      try {
+        const response = await fetch(`/api/jobs/${encodeURIComponent(current.id)}/midi`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            tempo_bpm: tempoChoice,
+            instrument_program: instrument.value === "" ? null : Number(instrument.value),
+          }),
+        });
+        if (response.ok) updated = true;
+        else text = await errorMessage(response);
+      } catch {
+        text = NETWORK_ERROR;
+      } finally {
+        busy = false;
+      }
+      if (pending) {
+        pending = false;
+        send();
+        return;
+      }
+      if (mine !== generation || job !== current) return;
+      message.textContent = text;
+      if (updated) player.load(current.downloads.midi, mine);
+    }
+
+    tempoInput.addEventListener("change", tempoChanged);
+    instrument.addEventListener("change", send);
     return { load, clear };
   })();
 
@@ -505,6 +620,7 @@
     stopPolling();
     player.clear();
     preview.clear();
+    midiOptions.clear();
     pollFailures = 0;
     poll(jobId, generation);
   }
@@ -530,6 +646,8 @@
 
     const form = new FormData();
     form.append("file", file);
+    const pages = $("pages-choice").value.trim();
+    if (pages) form.append("pages", pages);
     let response;
     let job;
     try {
