@@ -9,7 +9,7 @@ Status: early development. The pipeline is being built ticket by ticket; see CLA
 ## How it works
 
 ```
-PDF / image → page images (PyMuPDF) → Audiveris (optical music recognition) → MusicXML → MIDI (music21)
+PDF / image → page images (pypdfium2) → Audiveris (optical music recognition) → MusicXML → MIDI (music21)
 ```
 
 Recognition is best on clean, printed scores. Dense piano music, phone photos and handwriting
