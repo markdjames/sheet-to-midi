@@ -21,7 +21,12 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   `recognise(pages, workdir)` returns a **list** of MusicXML files in page order, one Audiveris
   run for all pages; merging them into one piece is the MIDI step's job. `FakeEngine` keeps
   the same contract for unit tests.
-- **MIDI**: music21 converts MusicXML to MIDI.
+- **MIDI**: `to_midi(musicxml, out, options)` (`midi.py`) joins the per-page MusicXML files in
+  order into one score with music21, matching parts by position (a page with fewer parts rests
+  in the missing ones), and writes the MIDI plus the joined `score.musicxml` beside it.
+  `MidiOptions` can override the tempo (default: the score's own, else 100 bpm) and set one
+  General MIDI program for every part (default: each part's own, else piano). Unreadable input
+  or a score with no notes raises `ConversionFailed`, whose message is safe to show the user.
 - **Web**: FastAPI serves a JSON API and a static page. Jobs run in the background, with their
   files under `DATA_DIR`.
 
@@ -33,6 +38,7 @@ src/sheet_to_midi/
   config.py     Settings from environment variables
   input.py      upload → page PNGs (prepare_pages)
   omr/          OmrEngine protocol, AudiverisEngine, FakeEngine, make_engine
+  midi.py       MusicXML files → one joined score → MIDI + score.musicxml (to_midi)
 tests/          pytest; tests needing Audiveris are marked @pytest.mark.audiveris
 scripts/install-audiveris.sh   pinned Audiveris install (unpacks the .deb; prints the binary path)
 scripts/make-fixtures.py       regenerates tests/fixtures (MusicXML with known notes + 300 DPI PNG)
