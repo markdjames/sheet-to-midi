@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Cache Audiveris
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/audiveris
+          key: audiveris-${{ hashFiles('scripts/install-audiveris.sh') }}
+
+      - name: Install Audiveris
+        run: echo "AUDIVERIS_BIN=$(scripts/install-audiveris.sh)" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint
+        run: |
+          uv run ruff check .
+          uv run ruff format --check .
+
+      - name: Test
+        run: uv run pytest -v

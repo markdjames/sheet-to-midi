@@ -1,0 +1,48 @@
+# Sheet to MIDI
+
+Web app: upload a PDF or image of printed sheet music, get back MIDI and MusicXML.
+This repo is built by the software factory (markdjames/software-factory, Repo key
+`sheet-to-midi`, risk: low): each Jira ticket in project SF becomes one PR.
+
+## Pipeline
+
+```
+upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► OMR engine ──► MusicXML ──► MIDI
+```
+
+- **Input**: PyMuPDF renders PDF pages. Images (PNG, JPEG) are checked and normalised.
+- **OMR engine**: an `OmrEngine` interface; Audiveris is the default implementation, run as a
+  subprocess (`Audiveris -batch -transcribe -export -output <dir> <file>`, which writes
+  `<name>.mxl`). Never modify or vendor Audiveris (AGPL); only call the binary.
+- **MIDI**: music21 converts MusicXML to MIDI.
+- **Web**: FastAPI serves a JSON API and a static page. Jobs run in the background, with their
+  files under `DATA_DIR`.
+
+## Layout
+
+```
+src/sheet_to_midi/
+  app.py        FastAPI app factory (create_app) and routes
+  config.py     Settings from environment variables
+tests/          pytest; tests needing Audiveris are marked @pytest.mark.audiveris
+scripts/install-audiveris.sh   pinned Audiveris install (unpacks the .deb; prints the binary path)
+scripts/make-fixtures.py       regenerates tests/fixtures (MusicXML with known notes + 300 DPI PNG)
+tests/fixtures/c-major-scale.* one-part C major scale; Audiveris reads the PNG back as C4..C5
+```
+
+New modules go in `src/sheet_to_midi/` (for example `input.py`, `omr/`, `midi.py`, `jobs.py`,
+`static/`).
+
+## Conventions
+
+- Python 3.12, uv for dependencies (`uv add <pkg>`; commit `uv.lock`).
+- All configuration through environment variables read in `config.py`, with safe defaults, so
+  the app stays deployable to any container host. Never hard-code paths or secrets.
+- Keep the core (input, OMR, MIDI) free of web code, so it can be tested without HTTP.
+- Tests: unit tests use a fake `OmrEngine`; only a few integration tests run real Audiveris
+  (mark them `audiveris`). Keep test fixtures small and generated or public domain.
+- Before opening a PR: `uv run ruff check .`, `uv run ruff format --check .`, `uv run pytest`.
+- CI (`.github/workflows/ci.yml`, job `ci`) installs Audiveris and sets `AUDIVERIS_BIN`, so
+  `audiveris` tests run there. Don't change `.github/`: the factory gate won't auto-merge it.
+- Audiveris takes ~10–30 s per page and a lot of CPU and memory; never run it in the request
+  thread.
