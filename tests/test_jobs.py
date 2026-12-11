@@ -288,6 +288,61 @@ def test_unknown_ids_are_not_found(client, job_id):
         assert client.get(f"/api/jobs/{job_id}{path}").status_code == 404
 
 
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+def test_each_rendered_page_is_served(client):
+    job = wait(client, upload_bytes(client, make_pdf(2), "Two pages.pdf").json()["id"])
+    for number in (1, 2):
+        response = client.get(f"/api/jobs/{job['id']}/pages/{number}.png")
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "image/png"
+        assert response.content.startswith(PNG_SIGNATURE)
+
+
+def test_an_image_upload_is_served_as_page_one(client):
+    job = wait(client, upload(client).json()["id"])
+    response = client.get(f"/api/jobs/{job['id']}/pages/1.png")
+    assert response.status_code == 200
+    assert response.content.startswith(PNG_SIGNATURE)
+
+
+@pytest.mark.parametrize("page", ["0", "2", "3", "-1", "01", "1.0", "x", "99999", "1.png"])
+def test_a_page_out_of_range_is_not_found(client, page):
+    job = wait(client, upload(client).json()["id"])
+    response = client.get(f"/api/jobs/{job['id']}/pages/{page}.png")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "This job has no such page."
+
+
+@pytest.mark.parametrize("job_id", ["nope", "A" * 22, "..%2F..%2Fetc", "%2E%2E"])
+def test_pages_of_unknown_jobs_are_not_found(client, job_id):
+    assert client.get(f"/api/jobs/{job_id}/pages/1.png").status_code == 404
+
+
+def test_pages_are_not_found_before_they_are_rendered(tmp_path):
+    store = JobStore(tmp_path / "data" / "jobs")
+    job = store.create(SCALE_PNG.read_bytes(), "x.png", MidiOptions())
+    client = TestClient(create_app(settings(tmp_path), engine=FakeEngine(SCALE_XML)))
+    assert client.get(f"/api/jobs/{job.id}/pages/1.png").status_code == 404
+
+
+def test_a_page_whose_image_is_missing_is_not_found(client, tmp_path):
+    job = wait(client, upload(client).json()["id"])
+    JobStore(tmp_path / "data" / "jobs").page(job["id"], 1).unlink()
+    response = client.get(f"/api/jobs/{job['id']}/pages/1.png")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "This job has no such page."
+
+
+def test_pages_of_a_job_that_failed_to_render_are_not_found(client, tmp_path):
+    broken = tmp_path / "broken.png"
+    broken.write_bytes(SCALE_PNG.read_bytes()[:100])
+    job = wait(client, upload(client, broken).json()["id"])
+    assert job["status"] == "failed"
+    assert client.get(f"/api/jobs/{job['id']}/pages/1.png").status_code == 404
+
+
 def test_downloads_wait_for_the_job_to_finish(tmp_path):
     store = JobStore(tmp_path / "data" / "jobs")
     job = store.create(SCALE_PNG.read_bytes(), "x.png", MidiOptions())

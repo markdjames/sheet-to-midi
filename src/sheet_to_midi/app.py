@@ -26,9 +26,11 @@ MULTIPART_OVERHEAD = 64 * 1024
 DOWNLOAD_STEM_MAX = 80
 MIDI_TYPE = "audio/midi"
 MUSICXML_TYPE = "application/vnd.recordare.musicxml+xml"
+PAGE_NUMBER = re.compile(r"[1-9][0-9]{0,3}")
 
 NOT_FOUND = "There is no job with this ID."
 NOT_READY = "This job hasn't finished yet."
+NO_PAGE = "This job has no such page."
 
 
 def create_app(settings: Settings | None = None, engine: OmrEngine | None = None) -> FastAPI:
@@ -103,6 +105,17 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
             "pages": job.pages,
             "downloads": downloads,
         }
+
+    @app.get("/api/jobs/{job_id}/pages/{number}.png")
+    def page_image(job_id: str, number: str) -> FileResponse:
+        """A page of the upload as it was rendered for recognition, numbered from 1."""
+        job = _job(store, job_id)
+        if not PAGE_NUMBER.fullmatch(number) or not job.pages or int(number) > job.pages:
+            raise HTTPException(404, NO_PAGE)
+        path = store.page(job.id, int(number))
+        if not path.is_file():
+            raise HTTPException(404, NO_PAGE)
+        return FileResponse(path, media_type="image/png")
 
     @app.get("/api/jobs/{job_id}/score.mid")
     def download_midi(job_id: str) -> FileResponse:

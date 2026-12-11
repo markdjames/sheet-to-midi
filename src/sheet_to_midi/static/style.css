@@ -180,6 +180,88 @@ input:focus-visible + .button {
   }
 }
 
+h3 {
+  font-size: 1.0625rem;
+  margin: 0 0 0.5rem;
+}
+
+.listen,
+.preview {
+  border-top: 1px solid var(--line);
+  padding-top: 1rem;
+}
+
+.player,
+.view-switch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.player input[type="range"] {
+  flex: 1 1 10rem;
+  min-height: 2.75rem;
+  accent-color: var(--accent);
+}
+
+input[type="range"]:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.time {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  filter: none;
+}
+
+.player-message:empty {
+  display: none;
+}
+
+.player-message,
+.score-summary {
+  color: var(--muted);
+}
+
+.view-switch .button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.score,
+.original {
+  margin-top: 0.75rem;
+  overflow-x: auto;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+}
+
+/* Not display: none, which would leave the drawing a width of zero to lay out in. */
+.score:empty {
+  border-width: 0;
+}
+
+.original {
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.75rem;
+}
+
+.original img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+}
+
 .visually-hidden {
   position: absolute;
   width: 1px;
@@ -194,4 +276,8 @@ input:focus-visible + .button {
 
 [hidden] {
   display: none !important;
+}
+
+.preview + .again {
+  margin-top: 1.5rem;
 }
