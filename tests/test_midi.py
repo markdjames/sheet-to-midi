@@ -1,7 +1,19 @@
 from pathlib import Path
 
 import pytest
-from music21 import converter, instrument, layout, metadata, meter, midi, note, stream, tempo
+from music21 import (
+    bar,
+    converter,
+    instrument,
+    layout,
+    metadata,
+    meter,
+    midi,
+    note,
+    repeat,
+    stream,
+    tempo,
+)
 
 from sheet_to_midi.midi import (
     DEFAULT_TEMPO_BPM,
@@ -393,3 +405,62 @@ def test_options_change_the_midi_but_not_the_joined_musicxml(tmp_path):
 def test_the_joined_musicxml_carries_the_default_tempo_when_the_score_has_none(tmp_path):
     to_midi([SCALE_XML], tmp_path / "out.mid", MidiOptions(tempo_bpm=60))
     assert score_tempo_bpm(tmp_path / MERGED_MUSICXML) == DEFAULT_TEMPO_BPM
+
+
+def write_repeats(
+    path: Path,
+    names: list[str],
+    *,
+    start: int | None = None,
+    end: int | None = None,
+    expression: repeat.RepeatExpression | None = None,
+) -> Path:
+    """One note a measure, with a start repeat, end repeat or repeat expression at measure n."""
+    part = stream.Part()
+    for number, name in enumerate(names, start=1):
+        measure = stream.Measure(number=number)
+        if number == 1:
+            measure.append(meter.TimeSignature("1/4"))
+        measure.append(note.Note(name, quarterLength=1))
+        if number == start:
+            measure.leftBarline = bar.Repeat(direction="start")
+        if number == end:
+            measure.rightBarline = bar.Repeat(direction="end")
+        if expression is not None and number == len(names):
+            measure.append(expression)
+        part.append(measure)
+    stream.Score([part]).write("musicxml", fp=path)
+    return path
+
+
+def repeats_in(path: Path) -> list[str]:
+    score = converter.parse(path, forceSource=True)
+    return [b.direction for b in score.recurse().getElementsByClass(bar.Repeat)]
+
+
+def test_a_repeat_is_played_twice(tmp_path):
+    page = write_repeats(tmp_path / "page.musicxml", ["C4", "D4", "E4", "F4"], start=2, end=3)
+    out = to_midi([page], tmp_path / "out.mid")
+    assert [p for _, p in midi_notes(out)] == ["C4", "D4", "E4", "D4", "E4", "F4"]
+
+
+def test_a_repeat_split_across_pages_is_played_twice(tmp_path):
+    one = write_repeats(tmp_path / "one.musicxml", ["C4", "D4"], start=2)
+    two = write_repeats(tmp_path / "two.musicxml", ["E4", "F4"], end=1)
+    out = to_midi([one, two], tmp_path / "out.mid")
+    assert [p for _, p in midi_notes(out)] == ["C4", "D4", "E4", "D4", "E4", "F4"]
+
+
+def test_a_start_repeat_without_its_end_plays_straight_through(tmp_path):
+    page = write_repeats(tmp_path / "page.musicxml", ["C4", "D4", "E4", "F4"], start=2)
+    out = to_midi([page], tmp_path / "out.mid")
+    assert [p for _, p in midi_notes(out)] == ["C4", "D4", "E4", "F4"]
+    assert repeats_in(tmp_path / MERGED_MUSICXML) == ["start"]
+
+
+def test_a_dal_segno_without_a_segno_plays_straight_through(tmp_path):
+    page = write_repeats(
+        tmp_path / "page.musicxml", ["C4", "D4", "E4", "F4"], expression=repeat.DalSegno()
+    )
+    out = to_midi([page], tmp_path / "out.mid")
+    assert [p for _, p in midi_notes(out)] == ["C4", "D4", "E4", "F4"]
