@@ -27,8 +27,27 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   `MidiOptions` can override the tempo (default: the score's own, else 100 bpm) and set one
   General MIDI program for every part (default: each part's own, else piano). Unreadable input
   or a score with no notes raises `ConversionFailed`, whose message is safe to show the user.
-- **Web**: FastAPI serves a JSON API and a static page. Jobs run in the background, with their
-  files under `DATA_DIR`.
+- **Jobs** (`jobs.py`): `JobStore` keeps each job in `DATA_DIR/jobs/<id>/` (the upload,
+  `pages/`, `musicxml/`, `score.mid`, `score.musicxml` and `job.json`, replaced atomically);
+  IDs are `secrets.token_urlsafe(16)` and anything else is a 404 before a path is built.
+  `JobRunner` runs them on `MAX_CONCURRENT_JOBS` threads (default 1): `queued` → `processing`
+  (stage `rendering`, `recognising`, `converting`) → `done` or `failed` with a user-readable
+  `error`. The engine is made when a job needs it, so the app starts without Audiveris. On
+  startup (the app's lifespan) jobs left queued or processing are failed as interrupted, which
+  assumes one process per `DATA_DIR`.
+- **Web**: FastAPI serves a JSON API (`POST /api/jobs`, `GET /api/jobs/{id}`,
+  `GET /api/jobs/{id}/score.mid` and `/score.musicxml`) and a static page. `input.check_upload`
+  refuses what can be seen without rendering in the request (413 for size and pixels, 400 for
+  the type, a damaged header, a password or too many pages), and `UploadLimit` (a
+  small ASGI middleware) stops an oversized body while it is received, answering in the same
+  JSON as every other error; a page that fails to render fails the job.
+- **PDFium is not thread-safe**, even across documents, and PDFs are opened in request threads
+  as well as job threads: every pypdfium2 call in `input.py` holds `_PDFIUM`.
+- **Not yet handled:** job directories are never deleted and the job queue has no cap, so a
+  public deployment needs retention and a queue limit first. Shutdown drops queued jobs (the
+  next start fails them as interrupted) but waits for a running one to finish.
+  `create_app(settings, engine=...)` takes a `FakeEngine` in tests; use `TestClient` as a
+  context manager so the lifespan runs.
 
 ## Layout
 
@@ -39,6 +58,7 @@ src/sheet_to_midi/
   input.py      upload → page PNGs (prepare_pages)
   omr/          OmrEngine protocol, AudiverisEngine, FakeEngine, make_engine
   midi.py       MusicXML files → one joined score → MIDI + score.musicxml (to_midi)
+  jobs.py       JobStore (jobs on disk) and JobRunner (background worker threads)
 tests/          pytest; tests needing Audiveris are marked @pytest.mark.audiveris
 scripts/install-audiveris.sh   pinned Audiveris install (unpacks the .deb; prints the binary path)
 scripts/make-fixtures.py       regenerates tests/fixtures (MusicXML with known notes + 300 DPI PNG)
