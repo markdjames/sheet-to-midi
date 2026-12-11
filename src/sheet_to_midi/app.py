@@ -1,19 +1,22 @@
 """FastAPI application factory."""
 
+import asyncio
 import json
+import logging
 import re
-from collections.abc import AsyncIterator
+import time
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import Annotated
+from typing import Annotated, NoReturn
 from urllib.parse import quote
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
-from starlette.datastructures import Headers
+from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sheet_to_midi.config import Settings
@@ -29,6 +32,8 @@ from sheet_to_midi.midi import (
 )
 from sheet_to_midi.omr import OmrEngine, make_engine
 
+log = logging.getLogger(__name__)
+
 STATIC_DIR = Path(__file__).parent / "static"
 READ_CHUNK = 1024 * 1024
 # Room for the multipart boundaries, headers and the three small option fields.
@@ -41,6 +46,16 @@ PAGE_NUMBER = re.compile(r"[1-9][0-9]{0,3}")
 NOT_FOUND = "There is no job with this ID."
 NOT_READY = "This job hasn't finished yet."
 NO_PAGE = "This job has no such page."
+EXPIRED = "This result has expired, please upload again."
+# How often expired jobs are looked for, at most; a job may outlive its retention by this much.
+SWEEP_INTERVAL_S = 300
+JOBS_PATH = "/api/jobs"
+# Only this app's own files: its scripts, including the vendored ones, are all under /static.
+CONTENT_SECURITY_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; "
+    "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; "
+    "form-action 'self'; frame-ancestors 'none'"
+)
 BUSY = "The MIDI is already being updated. Try again in a moment."
 QUEUE_FULL = "Busy, please try again in a few minutes."
 # The key under which UploadGate leaves the client it counted, in the request's state.
@@ -63,20 +78,41 @@ INSTRUMENT_CHOICE = (
 )
 
 
-def create_app(settings: Settings | None = None, engine: OmrEngine | None = None) -> FastAPI:
-    """The app. `engine` replaces the one `settings` names, for tests (FakeEngine, say)."""
+def create_app(
+    settings: Settings | None = None,
+    engine: OmrEngine | None = None,
+    clock: Callable[[], float] = time.time,
+) -> FastAPI:
+    """The app. `engine` replaces the one `settings` names, for tests (FakeEngine, say), and
+    `clock` the time jobs are dated and expired by."""
     settings = settings or Settings.from_env()
     # Pillow's guard is process-wide; one app runs per process.
     Image.MAX_IMAGE_PIXELS = settings.max_image_pixels
-    store = JobStore(settings.data_dir / "jobs")
+    store = JobStore(settings.data_dir / "jobs", clock=clock)
     runner = JobRunner(
         store, settings, lambda: engine if engine is not None else make_engine(settings)
     )
+    retention_s = settings.retention_minutes * 60
+
+    def expire_jobs() -> int:
+        return store.expire(retention_s)
+
+    async def keep_expiring() -> None:
+        interval = min(SWEEP_INTERVAL_S, retention_s)
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await run_in_threadpool(expire_jobs)
+            except Exception:
+                log.exception("Couldn't delete expired jobs")
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         store.fail_interrupted()
+        expire_jobs()
+        sweeper = asyncio.create_task(keep_expiring())
         yield
+        sweeper.cancel()
         runner.shutdown()
 
     app = FastAPI(title="Sheet to MIDI", lifespan=lifespan)
@@ -95,8 +131,18 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
         limiter=limiter,
         trust_proxy=settings.trust_proxy,
     )
+    # Added last of all, so even a refusal from the middleware above carries the headers.
+    app.add_middleware(
+        SecurityHeaders,
+        exempt=frozenset(
+            path
+            for path in (app.docs_url, app.redoc_url, app.swagger_ui_oauth2_redirect_url)
+            if path
+        ),
+    )
     app.state.settings = settings
     app.state.jobs = store
+    app.state.expire_jobs = expire_jobs
     page = index_page(settings)
 
     # Registered before the mount, so the template is never served with its placeholders.
@@ -156,6 +202,19 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
     def get_job(job_id: str) -> dict[str, object]:
         return _describe(_job(store, job_id))
 
+    @app.delete(
+        "/api/jobs/{job_id}",
+        status_code=204,
+        responses={202: {"description": "Running: deleted as soon as its current stage ends."}},
+    )
+    def delete_job(job_id: str) -> Response:
+        """Delete the job's files now (204), or, if it is running, as soon as it stops (202)."""
+        try:
+            gone = store.delete(job_id)
+        except KeyError:
+            _missing(store, job_id)
+        return Response(status_code=204 if gone else 202)
+
     @app.post("/api/jobs/{job_id}/midi")
     async def remake_midi(job_id: str, request: Request) -> dict[str, object]:
         """Make a finished job's MIDI again with another tempo or instrument, from its MusicXML."""
@@ -164,8 +223,9 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
         options = _midi_choice(body)
         try:
             job = await run_in_threadpool(store.remake_midi, job_id, options)
-        except KeyError:
-            raise HTTPException(404, NOT_FOUND) from None
+        except (KeyError, FileNotFoundError):
+            # Deleted or expired while the MIDI was being made.
+            _missing(store, job_id)
         except NotFinished:
             raise HTTPException(409, NOT_READY) from None
         except Busy:
@@ -198,6 +258,48 @@ def create_app(settings: Settings | None = None, engine: OmrEngine | None = None
     return app
 
 
+class SecurityHeaders:
+    """Add `X-Content-Type-Options: nosniff` and a Content-Security-Policy that allows only
+    this app's own files to every response but those for `exempt` paths (FastAPI's API docs,
+    which load their scripts from a CDN), and `Cache-Control: no-store` to everything about a
+    job, since it is someone's music."""
+
+    def __init__(self, app: ASGIApp, exempt: frozenset[str]) -> None:
+        self.app = app
+        self.exempt = exempt
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope["path"]
+
+        async def with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Content-Type-Options"] = "nosniff"
+                if path not in self.exempt:
+                    headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+                if path == JOBS_PATH or path.startswith(JOBS_PATH + "/"):
+                    headers["Cache-Control"] = "no-store"
+            await send(message)
+
+        await self.app(scope, receive, with_headers)
+
+
+def retention_text(minutes: int) -> str:
+    """The retention time in words: "an hour", "90 minutes", "2 days"."""
+    for size, unit, one in (
+        (1440, "day", "a day"),
+        (60, "hour", "an hour"),
+        (1, "minute", "a minute"),
+    ):
+        if minutes % size == 0:
+            count = minutes // size
+            return one if count == 1 else f"{count} {unit}s"
+    raise AssertionError("unreachable")
+
+
 def public_limits(settings: Settings) -> dict[str, object]:
     return {
         "max_upload_mb": settings.max_upload_mb,
@@ -207,6 +309,7 @@ def public_limits(settings: Settings) -> dict[str, object]:
         "max_page_inches": settings.max_page_inches,
         "rate_limit_per_hour": settings.rate_limit_per_hour,
         "max_queued_jobs": settings.max_queued_jobs,
+        "retention_minutes": settings.retention_minutes,
     }
 
 
@@ -217,6 +320,7 @@ def index_page(settings: Settings) -> str:
         "max_upload_mb": settings.max_upload_mb,
         "max_upload_bytes": settings.max_upload_bytes,
         "max_pages": settings.max_pages,
+        "retention": retention_text(settings.retention_minutes),
     }.items():
         page = page.replace("{{" + name + "}}", str(value))
     return page
@@ -338,11 +442,12 @@ def _download(path: Path, media_type: str, uploaded: str, suffix: str) -> FileRe
     full = download_name(uploaded, suffix, ascii_only=False)
     if full != plain:
         disposition += f"; filename*=UTF-8''{quote(full, safe='')}"
-    # The MIDI is made again when its options change, so a cached copy may be out of date.
+    # Never cached: the MIDI is made again when its options change, and either file is
+    # someone's music.
     return FileResponse(
         path,
         media_type=media_type,
-        headers={"Content-Disposition": disposition, "Cache-Control": "no-cache"},
+        headers={"Content-Disposition": disposition, "Cache-Control": "no-store"},
     )
 
 
@@ -449,7 +554,14 @@ def _job(store: JobStore, job_id: str) -> Job:
     try:
         return store.get(job_id)
     except KeyError:
-        raise HTTPException(404, NOT_FOUND) from None
+        _missing(store, job_id)
+
+
+def _missing(store: JobStore, job_id: str) -> NoReturn:
+    """410 for a job whose files were deleted when they expired, 404 for any other."""
+    if store.expired(job_id):
+        raise HTTPException(410, EXPIRED) from None
+    raise HTTPException(404, NOT_FOUND) from None
 
 
 def _finished(store: JobStore, job_id: str) -> Job:

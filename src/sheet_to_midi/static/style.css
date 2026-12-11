@@ -278,8 +278,38 @@ input[type="range"]:focus-visible {
   display: none !important;
 }
 
-.preview + .again {
+/* The drawing's defaults, which the score library sets in a style attribute that the
+   Content-Security-Policy blocks. */
+.score svg {
+  fill: #000000;
+  stroke: none;
+  stroke-width: 1;
+  stroke-dasharray: none;
+}
+
+.finish {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
   margin-top: 1.5rem;
+}
+
+.notice {
+  border-left: 4px solid var(--accent);
+  padding: 0.5rem 0.75rem;
+  font-weight: 600;
+}
+
+.privacy {
+  margin-top: 3rem;
+  border-top: 1px solid var(--line);
+  padding-top: 1rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.privacy h2 {
+  font-size: 1rem;
 }
 
 .field {

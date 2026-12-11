@@ -20,6 +20,7 @@ DEFAULT_MAX_IMAGE_PIXELS = 60_000_000
 DEFAULT_MAX_PAGE_INCHES = 50
 DEFAULT_AUDIVERIS_MAX_HEAP = "1g"
 DEFAULT_AUDIVERIS_NICENESS = 10
+DEFAULT_RETENTION_MINUTES = 60
 # A Java heap size as -Xmx takes it: a number with an optional k, m or g.
 HEAP_SIZE = re.compile(r"[1-9][0-9]{0,8}[kKmMgG]?")
 _TRUE = ("1", "true", "yes", "on")
@@ -44,6 +45,8 @@ class Settings:
     audiveris_max_heap: str = DEFAULT_AUDIVERIS_MAX_HEAP
     # Added to Audiveris's CPU niceness, so requests stay responsive; 0 leaves it as is.
     audiveris_niceness: int = DEFAULT_AUDIVERIS_NICENESS
+    # How long a job's files are kept once it has finished; then they are deleted.
+    retention_minutes: int = DEFAULT_RETENTION_MINUTES
 
     @property
     def max_upload_bytes(self) -> int:
@@ -66,6 +69,7 @@ class Settings:
             max_page_inches=_positive_int("MAX_PAGE_INCHES", DEFAULT_MAX_PAGE_INCHES),
             audiveris_max_heap=_heap_size(),
             audiveris_niceness=_niceness(),
+            retention_minutes=_positive_int("RETENTION_MINUTES", DEFAULT_RETENTION_MINUTES),
         )
 
 

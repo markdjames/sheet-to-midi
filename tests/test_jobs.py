@@ -86,7 +86,7 @@ def test_upload_poll_and_download_both_files(client, tmp_path):
     midi = client.get(job["downloads"]["midi"])
     assert midi.status_code == 200
     assert midi.headers["content-type"] == "audio/midi"
-    assert midi.headers["cache-control"] == "no-cache"
+    assert midi.headers["cache-control"] == "no-store"
     assert 'filename="Bach- Minuet in G.mid"' in midi.headers["content-disposition"]
     (tmp_path / "got.mid").write_bytes(midi.content)
     assert pitches(tmp_path / "got.mid") == SCALE
@@ -665,7 +665,10 @@ def test_download_names_are_sanitised(uploaded, expected):
 
 
 @pytest.mark.audiveris
-def test_end_to_end_with_audiveris(tmp_path):
+def test_end_to_end_with_audiveris(tmp_path, monkeypatch):
+    # Where Audiveris would keep its own log if the engine didn't point it into the job.
+    outside = tmp_path / "user-cache"
+    monkeypatch.setenv("XDG_CACHE_HOME", str(outside))
     app = create_app(settings(tmp_path, audiveris_bin=audiveris_bin()))
     with TestClient(app) as client:
         job = wait(client, upload(client).json()["id"], timeout=600)
@@ -677,3 +680,7 @@ def test_end_to_end_with_audiveris(tmp_path):
     assert re.search(r"^Picked up _JAVA_OPTIONS: .*-Xmx1g$", log, re.MULTILINE), log
     (tmp_path / "got.mid").write_bytes(midi.content)
     assert pitches(tmp_path / "got.mid") == SCALE
+    # Audiveris's own log is in the job's directory, so it is deleted with it, and nothing
+    # was written outside DATA_DIR.
+    assert list((tmp_path / "data" / "jobs").glob("*/musicxml/cache/AudiverisLtd/**/*.log"))
+    assert not outside.exists()

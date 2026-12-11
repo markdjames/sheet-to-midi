@@ -30,6 +30,7 @@
   const drop = $("drop");
 
   let timer = null;
+  let current = null; // the ID of the finished job on show
   let pollFailures = 0;
   let lastAnnounced = "";
   // Bumped whenever the page starts over, so a late reply for an old job is ignored.
@@ -78,12 +79,21 @@
   function fail(message) {
     stopPolling();
     $("error").textContent = message;
+    // A job that failed still has its upload on the server; anything else has nothing there.
+    $("delete-failed").hidden = !current;
+    $("delete-failed-message").textContent = "";
     show("failed", true);
     announce(message);
   }
 
+  function notice(text) {
+    $("notice").textContent = text;
+    $("notice").hidden = !text;
+  }
+
   function reset() {
     generation += 1;
+    current = null;
     stopPolling();
     player.clear();
     preview.clear();
@@ -93,6 +103,9 @@
     $("pages-choice").value = "";
     lastAnnounced = "";
     $("status").textContent = "";
+    $("delete-message").textContent = "";
+    $("delete-failed-message").textContent = "";
+    notice("");
     show("choose");
     input.focus();
   }
@@ -106,6 +119,8 @@
   }
 
   function showDone(job) {
+    current = job.id;
+    $("delete-message").textContent = "";
     $("download-midi").href = job.downloads.midi;
     $("download-musicxml").href = job.downloads.musicxml;
     midiOptions.load(job, generation);
@@ -572,6 +587,39 @@
     return { load, clear };
   })();
 
+  async function deleteFiles(button, message) {
+    const jobId = current;
+    if (!jobId) return;
+    const run = generation;
+    button.disabled = true;
+    message.textContent = "Deleting your files…";
+    let text;
+    try {
+      const response = await fetch(`/api/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+      // Gone already, whether expired or deleted from another tab, is as good.
+      if (response.ok || response.status === 404 || response.status === 410) {
+        if (run !== generation) return;
+        reset();
+        notice("Your files have been deleted.");
+        announce("Your files have been deleted.");
+        return;
+      }
+      text = await errorMessage(response);
+    } catch {
+      text = NETWORK_ERROR;
+    } finally {
+      button.disabled = false;
+    }
+    if (run === generation) message.textContent = text;
+  }
+
+  for (const [button, message] of [
+    ["delete", "delete-message"],
+    ["delete-failed", "delete-failed-message"],
+  ]) {
+    $(button).addEventListener("click", () => deleteFiles($(button), $(message)));
+  }
+
   function retryOrFail(jobId, run, message) {
     pollFailures += 1;
     if (pollFailures >= MAX_POLL_FAILURES) {
@@ -608,6 +656,7 @@
     if (job.status === "done") {
       showDone(job);
     } else if (job.status === "failed") {
+      current = job.id;
       fail(job.error || "This file couldn't be converted.");
     } else {
       showProgress(job.status === "queued" ? "queued" : job.stage, job.pages);
@@ -617,6 +666,7 @@
 
   function follow(jobId) {
     generation += 1;
+    current = null;
     stopPolling();
     player.clear();
     preview.clear();
@@ -629,7 +679,9 @@
     if (!file) return;
     generation += 1;
     const run = generation;
+    current = null;
     stopPolling();
+    notice("");
     $("file-name").textContent = file.name;
     if (!ACCEPTED.test(file.name) && !/^(application\/pdf|image\/(png|jpeg))$/.test(file.type)) {
       fail("This file isn't a PDF, PNG or JPEG. Upload one of those.");
