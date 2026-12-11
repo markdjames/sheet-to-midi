@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Sheet to MIDI</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body data-max-upload-bytes="{{max_upload_bytes}}" data-max-upload-mb="{{max_upload_mb}}">
+    <main>
+      <h1>Sheet to MIDI</h1>
+      <p class="lead">Upload printed sheet music and get it back as MIDI and MusicXML.</p>
+
+      <section id="choose" aria-labelledby="choose-heading">
+        <h2 id="choose-heading" class="visually-hidden">Choose a file</h2>
+        <div id="drop" class="drop">
+          <p class="drop-title">Drop a file here</p>
+          <p>or</p>
+          <input id="file" type="file" class="visually-hidden"
+                 accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
+                 aria-describedby="limits">
+          <label for="file" class="button">Choose file</label>
+          <p id="limits" class="limits">PDF, PNG or JPEG, up to {{max_upload_mb}} MB and {{max_pages}} pages.</p>
+        </div>
+
+        <section class="tips" aria-labelledby="tips-heading">
+          <h2 id="tips-heading">Works best with</h2>
+          <ul>
+            <li>Clean, printed scores</li>
+            <li>Flat scans, or photos taken straight on</li>
+            <li>Good, even light</li>
+          </ul>
+          <p>Handwritten music won't work.</p>
+        </section>
+      </section>
+
+      <section id="progress" aria-labelledby="progress-heading" hidden>
+        <h2 id="progress-heading" tabindex="-1">Working on it</h2>
+        <p id="file-name" class="file-name"></p>
+        <div class="working">
+          <div class="spinner" aria-hidden="true"></div>
+          <p id="stage" class="stage"></p>
+        </div>
+        <p id="pages" class="pages"></p>
+      </section>
+
+      <section id="done" aria-labelledby="done-heading" hidden>
+        <h2 id="done-heading" tabindex="-1">Your music is ready</h2>
+        <p class="downloads">
+          <a id="download-midi" class="button" href="#" download>Download MIDI</a>
+          <a id="download-musicxml" class="button secondary" href="#" download>Download MusicXML</a>
+        </p>
+        <p class="note">Recognition isn't perfect. Open the MusicXML in
+          <a href="https://musescore.org/">MuseScore</a> (free) to fix mistakes, then export MIDI
+          from there.</p>
+        <button type="button" class="button secondary again">Convert another file</button>
+      </section>
+
+      <section id="failed" aria-labelledby="failed-heading" hidden>
+        <h2 id="failed-heading" tabindex="-1">That didn't work</h2>
+        <p id="error" class="error"></p>
+        <button type="button" class="button again">Try another file</button>
+      </section>
+
+      <p id="status" class="visually-hidden" role="status" aria-live="polite"></p>
+    </main>
+  </body>
+</html>

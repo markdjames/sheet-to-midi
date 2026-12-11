@@ -36,7 +36,10 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   startup (the app's lifespan) jobs left queued or processing are failed as interrupted, which
   assumes one process per `DATA_DIR`.
 - **Web**: FastAPI serves a JSON API (`POST /api/jobs`, `GET /api/jobs/{id}`,
-  `GET /api/jobs/{id}/score.mid` and `/score.musicxml`) and a static page. `input.check_upload`
+  `GET /api/jobs/{id}/score.mid` and `/score.musicxml`) and the upload page at `/`: plain
+  HTML, CSS and JavaScript in `static/` (no build step, nothing from a CDN), served from
+  `/static/`, with `index.html`'s `{{max_upload_mb}}`-style placeholders filled from `Settings`.
+  The page keeps the job ID in the URL hash (`#job=<id>`) and polls every 2 s. `input.check_upload`
   refuses what can be seen without rendering in the request (413 for size and pixels, 400 for
   the type, a damaged header, a password or too many pages), and `UploadLimit` (a
   small ASGI middleware) stops an oversized body while it is received, answering in the same
@@ -59,6 +62,7 @@ src/sheet_to_midi/
   omr/          OmrEngine protocol, AudiverisEngine, FakeEngine, make_engine
   midi.py       MusicXML files → one joined score → MIDI + score.musicxml (to_midi)
   jobs.py       JobStore (jobs on disk) and JobRunner (background worker threads)
+  static/       the upload page (index.html, style.css, app.js)
 tests/          pytest; tests needing Audiveris are marked @pytest.mark.audiveris
 scripts/install-audiveris.sh   pinned Audiveris install (unpacks the .deb; prints the binary path)
 scripts/make-fixtures.py       regenerates tests/fixtures (MusicXML with known notes + 300 DPI PNG)

@@ -26,7 +26,7 @@ uv sync
 uv run uvicorn sheet_to_midi.app:app --reload
 ```
 
-Then open http://localhost:8000/health. To transcribe a file:
+Then open http://localhost:8000/ to upload a file in the browser. From the command line:
 
 ```sh
 curl -F file=@score.pdf -F tempo_bpm=90 http://localhost:8000/api/jobs   # → 202 {"id", "status"}
