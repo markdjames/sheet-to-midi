@@ -39,7 +39,11 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   `GET /api/jobs/{id}/score.mid` and `/score.musicxml`) and the upload page at `/`: plain
   HTML, CSS and JavaScript in `static/` (no build step, nothing from a CDN), served from
   `/static/`, with `index.html`'s `{{max_upload_mb}}`-style placeholders filled from `Settings`.
-  The page keeps the job ID in the URL hash (`#job=<id>`) and polls every 2 s. `input.check_upload`
+  The page keeps the job ID in the URL hash (`#job=<id>`) and polls every 2 s.
+  A finished job is previewed on the page: its MusicXML drawn with OpenSheetMusicDisplay, the
+  original pages from `GET /api/jobs/{id}/pages/{n}.png`, and the MIDI played with Web Audio
+  oscillators (parsed by @tonejs/midi). Both libraries are vendored in `static/vendor/` (see
+  its README) and loaded only when a job is done. `input.check_upload`
   refuses what can be seen without rendering in the request (413 for size and pixels, 400 for
   the type, a damaged header, a password or too many pages), and `UploadLimit` (a
   small ASGI middleware) stops an oversized body while it is received, answering in the same

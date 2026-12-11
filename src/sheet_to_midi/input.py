@@ -104,7 +104,7 @@ def prepare_pages(data: bytes, work_dir: Path, settings: Settings) -> list[Path]
     work_dir.mkdir(parents=True, exist_ok=True)
     if kind == "pdf":
         return _render_pdf(data, work_dir, settings.max_pages)
-    return [_prepare_image(data, work_dir / _page_name(1))]
+    return [_prepare_image(data, work_dir / page_name(1))]
 
 
 def _check_size(data: bytes, settings: Settings) -> None:
@@ -122,7 +122,8 @@ def _check_pixels(image: Image.Image) -> None:
         )
 
 
-def _page_name(number: int) -> str:
+def page_name(number: int) -> str:
+    """The file name of page `number` (counting from 1) in a work directory."""
     return f"page-{number:03d}.png"
 
 
@@ -158,7 +159,7 @@ def _render_pdf_locked(data: bytes, work_dir: Path, max_pages: int) -> list[Path
         page_count = len(doc)
         paths: list[Path] = []
         for index in range(page_count):
-            path = work_dir / _page_name(index + 1)
+            path = work_dir / page_name(index + 1)
             try:
                 page = doc[index]
                 width, height = page.get_size()

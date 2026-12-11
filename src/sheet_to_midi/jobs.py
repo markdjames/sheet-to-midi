@@ -20,7 +20,7 @@ from enum import StrEnum
 from pathlib import Path
 
 from sheet_to_midi.config import Settings
-from sheet_to_midi.input import InputError, prepare_pages
+from sheet_to_midi.input import InputError, page_name, prepare_pages
 from sheet_to_midi.midi import MERGED_MUSICXML, ConversionFailed, MidiOptions, to_midi
 from sheet_to_midi.omr import OmrEngine, RecognitionFailed
 
@@ -168,6 +168,10 @@ class JobStore:
 
     def upload(self, job_id: str) -> Path:
         return self.dir(job_id) / UPLOAD_NAME
+
+    def page(self, job_id: str, number: int) -> Path:
+        """Page `number` (from 1) as rendered for recognition. It may not exist."""
+        return self.dir(job_id) / PAGES_DIR / page_name(number)
 
     def midi(self, job_id: str) -> Path:
         return self.dir(job_id) / MIDI_NAME

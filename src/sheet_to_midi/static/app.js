@@ -11,6 +11,13 @@
   };
   const NETWORK_ERROR = "Couldn't reach the server. Check your connection and try again.";
   const ACCEPTED = /\.(pdf|png|jpe?g)$/i;
+  const VENDOR = {
+    osmd: "/static/vendor/opensheetmusicdisplay-2.3.1/opensheetmusicdisplay.min.js",
+    midi: "/static/vendor/tonejs-midi-2.0.28/Midi.js",
+  };
+  const NO_PREVIEW = "Couldn't draw a preview of this score. You can still download it.";
+  const NO_PLAYBACK = "Couldn't load the MIDI for playback. You can still download it.";
+  const NO_AUDIO = "This browser can't play audio.";
 
   const $ = (id) => document.getElementById(id);
   const body = document.body;
@@ -76,6 +83,8 @@
   function reset() {
     generation += 1;
     stopPolling();
+    player.clear();
+    preview.clear();
     setHash(null);
     input.value = "";
     lastAnnounced = "";
@@ -99,7 +108,354 @@
     lastAnnounced = "";
     $("status").textContent = "";
     show("done", true);
+    preview.load(job, generation);
+    player.load(job.downloads.midi, generation);
   }
+
+  // Each vendored script is loaded once, when a finished job first needs it.
+  const scripts = new Map();
+  function loadScript(src) {
+    if (!scripts.has(src)) {
+      scripts.set(
+        src,
+        new Promise((resolve, reject) => {
+          const script = document.createElement("script");
+          script.src = src;
+          script.onload = resolve;
+          script.onerror = () => {
+            scripts.delete(src);
+            script.remove();
+            reject(new Error(`Couldn't load ${src}`));
+          };
+          document.head.append(script);
+        }),
+      );
+    }
+    return scripts.get(src);
+  }
+
+  const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+  // A sentence describing the score, from the MusicXML itself: it is the preview's text
+  // alternative, and still says something when the drawing fails.
+  function describeScore(xml, pages) {
+    const doc = new DOMParser().parseFromString(xml, "application/xml");
+    if (doc.querySelector("parsererror")) return null;
+    const parts = doc.querySelectorAll("part-list > score-part").length;
+    const first = doc.querySelector("score-partwise > part");
+    const bars = first ? first.querySelectorAll(":scope > measure").length : 0;
+    const notes = [...doc.querySelectorAll("note")].filter((note) => !note.querySelector("rest")).length;
+    const counts = [plural(parts, "part"), plural(bars, "bar"), plural(notes, "note")];
+    if (pages) counts.unshift(plural(pages, "page"));
+    return `Recognised score: ${counts.join(", ")}.`;
+  }
+
+  const preview = (() => {
+    const score = $("score");
+    const original = $("original");
+    const summary = $("score-summary");
+    const showScore = $("show-score");
+    const showOriginal = $("show-original");
+    let osmd = null; // the drawing that finished loading for the current job
+    let drawing = null; // the latest drawing made, finished or not
+
+    // An OpenSheetMusicDisplay with autoResize keeps a window resize listener that redraws it
+    // into the container, so one that's no longer wanted has to let go of it.
+    function dispose(instance) {
+      if (!instance) return;
+      try {
+        instance.AutoResizeEnabled = false;
+        instance.clear();
+      } catch {
+        // Nothing drawn yet.
+      }
+    }
+
+    function view(name) {
+      const onScore = name === "score";
+      showScore.setAttribute("aria-pressed", String(onScore));
+      showOriginal.setAttribute("aria-pressed", String(!onScore));
+      score.hidden = !onScore;
+      summary.hidden = !onScore;
+      original.hidden = onScore;
+      // The score is drawn to its container's width, which is zero while it is hidden.
+      if (onScore && osmd) osmd.render();
+    }
+    showScore.addEventListener("click", () => view("score"));
+    showOriginal.addEventListener("click", () => view("original"));
+
+    function clear() {
+      dispose(drawing);
+      drawing = null;
+      score.replaceChildren();
+      original.replaceChildren();
+      summary.textContent = "";
+      osmd = null;
+      view("score");
+    }
+
+    async function load(job, run) {
+      clear();
+      for (let page = 1; page <= (job.pages || 0); page += 1) {
+        const image = document.createElement("img");
+        image.src = `/api/jobs/${encodeURIComponent(job.id)}/pages/${page}.png`;
+        image.alt = `Page ${page} of ${job.pages} of your upload`;
+        image.loading = "lazy";
+        original.append(image);
+      }
+      summary.textContent = "Drawing the score…";
+      let xml;
+      try {
+        const response = await fetch(job.downloads.musicxml, { cache: "no-store" });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        xml = await response.text();
+        if (run !== generation) return;
+        summary.textContent = describeScore(xml, job.pages) || NO_PREVIEW;
+        await loadScript(VENDOR.osmd);
+        if (run !== generation) return;
+        const instance = new window.opensheetmusicdisplay.OpenSheetMusicDisplay(score, {
+          autoResize: true,
+          backend: "svg",
+          drawTitle: false,
+          drawingParameters: "compacttight",
+        });
+        drawing = instance;
+        await instance.load(xml);
+        if (run !== generation) {
+          if (drawing !== instance) dispose(instance);
+          return;
+        }
+        osmd = instance;
+        if (!score.hidden) osmd.render();
+      } catch {
+        if (run !== generation) return;
+        dispose(drawing);
+        drawing = null;
+        score.replaceChildren();
+        const described = xml ? describeScore(xml, job.pages) : null;
+        summary.textContent = described ? `${NO_PREVIEW} ${described}` : NO_PREVIEW;
+      }
+    }
+
+    return { load, clear };
+  })();
+
+  // Plays MIDI with the Web Audio API's oscillators, so no soundfont has to be downloaded.
+  const player = (() => {
+    const LOOKAHEAD_S = 0.5;
+    // Timers in a background tab run about once a second, so look further ahead there.
+    const HIDDEN_LOOKAHEAD_S = 2;
+    const TICK_MS = 100;
+    const START_DELAY_S = 0.05;
+    const playButton = $("play");
+    const stopButton = $("stop");
+    const position = $("position");
+    const time = $("time");
+    const message = $("player-message");
+
+    let context = null;
+    let master = null;
+    let notes = [];
+    let duration = 0;
+    let offset = 0; // seconds into the piece when playback (re)started, or where it's paused
+    let startedAt = 0; // context.currentTime matching `offset`
+    let next = 0; // index of the next note to schedule
+    let playing = false;
+    let ticker = null;
+    let frame = null;
+    let voices = new Set();
+    let starting = false; // waiting for the audio context to resume
+    let session = 0; // bumped by stop and clear, so a start they overtake gives up
+
+    const clock = (seconds) => {
+      const whole = Math.max(0, Math.floor(seconds));
+      return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+    };
+
+    function now() {
+      return playing ? offset + (context.currentTime - startedAt) : offset;
+    }
+
+    function showPosition(seconds) {
+      position.value = String(seconds);
+      const text = `${clock(seconds)} of ${clock(duration)}`;
+      position.setAttribute("aria-valuetext", text);
+      time.textContent = `${clock(seconds)} / ${clock(duration)}`;
+    }
+
+    function silence() {
+      for (const voice of voices) {
+        try {
+          voice.stop();
+        } catch {
+          // Already stopped.
+        }
+      }
+      voices = new Set();
+    }
+
+    function voice(note, when) {
+      const frequency = 440 * 2 ** ((note.midi - 69) / 12);
+      const osc = context.createOscillator();
+      const gain = context.createGain();
+      osc.type = "triangle";
+      osc.frequency.value = frequency;
+      const level = 0.15 + 0.35 * (note.velocity || 0.8);
+      const end = when + Math.max(note.duration, 0.05);
+      gain.gain.setValueAtTime(0, when);
+      gain.gain.linearRampToValueAtTime(level, when + 0.01);
+      gain.gain.setTargetAtTime(level * 0.6, when + 0.01, 0.2);
+      gain.gain.setTargetAtTime(0, end, 0.03);
+      osc.connect(gain).connect(master);
+      osc.start(when);
+      osc.stop(end + 0.2);
+      voices.add(osc);
+      osc.onended = () => voices.delete(osc);
+    }
+
+    function schedule() {
+      const horizon = now() + (document.hidden ? HIDDEN_LOOKAHEAD_S : LOOKAHEAD_S);
+      while (next < notes.length && notes[next].time < horizon) {
+        const note = notes[next];
+        next += 1;
+        if (note.time + note.duration <= offset) continue;
+        const when = startedAt + Math.max(0, note.time - offset);
+        voice({ ...note, duration: note.time + note.duration - Math.max(note.time, offset) }, when);
+      }
+      if (now() >= duration) finish();
+    }
+
+    function animate() {
+      showPosition(Math.min(now(), duration));
+      frame = requestAnimationFrame(animate);
+    }
+
+    function setPlaying(value) {
+      playing = value;
+      playButton.textContent = value ? "Pause" : "Play";
+    }
+
+    function halt() {
+      clearInterval(ticker);
+      cancelAnimationFrame(frame);
+      ticker = null;
+      frame = null;
+      silence();
+    }
+
+    async function play() {
+      if (playing || starting) return;
+      if (!context) {
+        const Context = window.AudioContext || window.webkitAudioContext;
+        if (!Context) {
+          message.textContent = NO_AUDIO;
+          return;
+        }
+        context = new Context();
+        master = context.createGain();
+        master.gain.value = 0.25;
+        master.connect(context.destination);
+      }
+      if (context.state === "suspended") {
+        const token = session;
+        starting = true;
+        try {
+          await context.resume();
+        } finally {
+          starting = false;
+        }
+        if (token !== session) return;
+      }
+      if (offset >= duration) offset = 0;
+      next = notes.findIndex((note) => note.time + note.duration > offset);
+      if (next < 0) next = notes.length;
+      startedAt = context.currentTime + START_DELAY_S;
+      setPlaying(true);
+      schedule();
+      ticker = setInterval(schedule, TICK_MS);
+      animate();
+    }
+
+    function pause() {
+      if (starting) session += 1;
+      if (!playing) return;
+      offset = Math.max(0, Math.min(now(), duration));
+      setPlaying(false);
+      halt();
+      showPosition(offset);
+    }
+
+    // The end of the piece: the last notes are left to fade out by themselves.
+    function finish() {
+      setPlaying(false);
+      clearInterval(ticker);
+      cancelAnimationFrame(frame);
+      ticker = null;
+      frame = null;
+      offset = 0;
+      showPosition(0);
+    }
+
+    function stop() {
+      session += 1;
+      setPlaying(false);
+      halt();
+      offset = 0;
+      showPosition(0);
+    }
+
+    function clear() {
+      stop();
+      notes = [];
+      duration = 0;
+      playButton.disabled = true;
+      stopButton.disabled = true;
+      position.disabled = true;
+      position.max = "0";
+      message.textContent = "";
+      showPosition(0);
+    }
+
+    async function load(url, run) {
+      clear();
+      message.textContent = "Loading the MIDI…";
+      try {
+        const [response] = await Promise.all([fetch(url, { cache: "no-store" }), loadScript(VENDOR.midi)]);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const midi = new window.Midi(await response.arrayBuffer());
+        if (run !== generation) return;
+        notes = midi.tracks
+          .flatMap((track) => (track.channel === 9 ? [] : track.notes))
+          .sort((a, b) => a.time - b.time);
+        duration = notes.reduce((end, note) => Math.max(end, note.time + note.duration), 0);
+      } catch {
+        if (run === generation) message.textContent = NO_PLAYBACK;
+        return;
+      }
+      message.textContent = "";
+      position.max = String(duration);
+      playButton.disabled = notes.length === 0;
+      stopButton.disabled = notes.length === 0;
+      position.disabled = notes.length === 0;
+      showPosition(0);
+    }
+
+    playButton.addEventListener("click", () => (playing || starting ? pause() : play()));
+    stopButton.addEventListener("click", stop);
+    position.addEventListener("input", () => {
+      const target = Number(position.value);
+      const wasPlaying = playing;
+      if (wasPlaying) {
+        setPlaying(false);
+        halt();
+      }
+      offset = target;
+      showPosition(target);
+      if (wasPlaying) play();
+    });
+
+    return { load, clear };
+  })();
 
   function retryOrFail(jobId, run, message) {
     pollFailures += 1;
@@ -147,6 +503,8 @@
   function follow(jobId) {
     generation += 1;
     stopPolling();
+    player.clear();
+    preview.clear();
     pollFailures = 0;
     poll(jobId, generation);
   }

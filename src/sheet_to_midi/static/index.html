@@ -54,6 +54,30 @@
         <p class="note">Recognition isn't perfect. Open the MusicXML in
           <a href="https://musescore.org/">MuseScore</a> (free) to fix mistakes, then export MIDI
           from there.</p>
+
+        <section class="listen" aria-labelledby="listen-heading">
+          <h3 id="listen-heading">Listen</h3>
+          <div class="player">
+            <button type="button" id="play" class="button" disabled>Play</button>
+            <button type="button" id="stop" class="button secondary" disabled>Stop</button>
+            <label for="position" class="visually-hidden">Position</label>
+            <input type="range" id="position" min="0" max="0" step="1" value="0" disabled>
+            <span id="time" class="time" aria-hidden="true">0:00 / 0:00</span>
+          </div>
+          <p id="player-message" class="player-message" role="status"></p>
+        </section>
+
+        <section class="preview" aria-labelledby="preview-heading">
+          <h3 id="preview-heading">Check what was recognised</h3>
+          <div class="view-switch" role="group" aria-label="Show">
+            <button type="button" id="show-score" class="button secondary" aria-pressed="true">Recognised score</button>
+            <button type="button" id="show-original" class="button secondary" aria-pressed="false">Original pages</button>
+          </div>
+          <p id="score-summary" class="score-summary"></p>
+          <div id="score" class="score" role="img" aria-labelledby="score-summary"></div>
+          <div id="original" class="original" hidden></div>
+        </section>
+
         <button type="button" class="button secondary again">Convert another file</button>
       </section>
 
