@@ -86,8 +86,10 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   the end of the stage. A directory is renamed to `.deleting-<id>` before it is removed.
   `JobStore` takes a `clock` (and `create_app` passes one) so tests can move time on. Never
   log the uploaded filename or contents. Audiveris keeps a log of its own in
-  `$XDG_CACHE_HOME`, which `AudiverisEngine` points into the job's `musicxml/cache/`. `SecurityHeaders` adds the CSP, `nosniff` and
-  `no-store` on `/api/jobs`; a vendored script that needs anything beyond `'self'` breaks it.
+  `$XDG_CACHE_HOME`, which `AudiverisEngine` points into the job's `musicxml/cache/`. Text
+  recognition needs `TESSDATA_PREFIX` set to the tessdata folder itself (the Docker image sets
+  `/opt/tessdata`), holding data with Tesseract's legacy engine, which Audiveris 5.9 always uses.
+  `SecurityHeaders` adds the CSP, `nosniff` and `no-store` on `/api/jobs`; a vendored script that needs anything beyond `'self'` breaks it.
 - **Not yet handled:** shutdown drops queued jobs (the
   next start fails them as interrupted) but waits for a running one to finish.
   `create_app(settings, engine=...)` takes a `FakeEngine` in tests; use `TestClient` as a
@@ -110,6 +112,8 @@ Dockerfile                     linux/amd64 image (ubuntu:24.04, Audiveris, non-r
                                volume, HEALTHCHECK on /health); tests/test_docker.py checks it
                                without Docker, since CI doesn't build it
 scripts/install-audiveris.sh   pinned Audiveris install (unpacks the .deb; prints the binary path)
+scripts/install-ocr-data.sh    pinned English OCR data (tesseract-ocr/tessdata, not Ubuntu's LSTM-only
+                               package: Audiveris 5.9 needs the legacy engine); prints TESSDATA_PREFIX
 scripts/make-fixtures.py       regenerates tests/fixtures (MusicXML with known notes + 300 DPI PNG)
 tests/fixtures/c-major-scale.* one-part C major scale; Audiveris reads the PNG back as C4..C5
 ```
