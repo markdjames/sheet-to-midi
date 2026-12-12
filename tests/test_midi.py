@@ -464,3 +464,41 @@ def test_a_dal_segno_without_a_segno_plays_straight_through(tmp_path):
     )
     out = to_midi([page], tmp_path / "out.mid")
     assert [p for _, p in midi_notes(out)] == ["C4", "D4", "E4", "F4"]
+
+
+def write_overfull(path: Path, *, time_signature: bool) -> Path:
+    """A measure read as five beats, in a voice that the next measure, with voices of its own,
+    doesn't have."""
+    part = stream.Part()
+    first = stream.Measure(number=1)
+    if time_signature:
+        first.append(meter.TimeSignature("4/4"))
+    top = stream.Voice(id="1")
+    top.append(note.Note("C5", quarterLength=1))
+    lower = stream.Voice(id="2")
+    for name, length in [("C3", 1), ("D3", 1), ("E3", 1), ("F3", 2)]:
+        lower.append(note.Note(name, quarterLength=length))
+    first.insert(0, top)
+    first.insert(0, lower)
+    second = stream.Measure(number=2)
+    for voice_id, name in [("1", "A4"), ("3", "A2")]:
+        voice = stream.Voice(id=voice_id)
+        voice.append(note.Note(name, quarterLength=4))
+        second.insert(0, voice)
+    part.append([first, second])
+    stream.Score([part]).write("musicxml", fp=path, makeNotation=False)
+    return path
+
+
+def all_pitches(path: Path) -> list[str]:
+    score = converter.parse(path, forceSource=True).stripTies()
+    return sorted(p.nameWithOctave for n in score.recurse().notes for p in n.pitches)
+
+
+@pytest.mark.parametrize("time_signature", [True, False])
+def test_a_measure_longer_than_its_time_signature_still_converts(tmp_path, time_signature):
+    page = write_overfull(tmp_path / "page.musicxml", time_signature=time_signature)
+    out = to_midi([page], tmp_path / "out.mid")
+    expected = sorted(["C5", "C3", "D3", "E3", "F3", "A4", "A2"])
+    assert all_pitches(out) == expected
+    assert all_pitches(tmp_path / MERGED_MUSICXML) == expected
