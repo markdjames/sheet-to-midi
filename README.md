@@ -22,9 +22,18 @@ package; on other systems, [run it with Docker](#run-with-docker)).
 
 ```sh
 export AUDIVERIS_BIN="$(scripts/install-audiveris.sh)"
+export TESSDATA_PREFIX="$(scripts/install-ocr-data.sh)"
 uv sync
 uv run uvicorn sheet_to_midi.app:app --reload
 ```
+
+`TESSDATA_PREFIX` is optional: it gives Audiveris the English language data for the text on
+the page, so the title, lyrics, chord names and tempo words such as "Moderately" reach the
+MusicXML. Without it the notes are recognised and the text is left out. It has to be the
+model from [tesseract-ocr/tessdata](https://github.com/tesseract-ocr/tessdata), which the script
+downloads and checks: Ubuntu's `tesseract-ocr-eng` package is LSTM-only, and Audiveris 5.9 uses
+Tesseract's legacy engine, so it finds that language but can't load it. Only English is
+installed, so lyrics in other languages aren't recognised.
 
 Then open http://localhost:8000/ to upload files in the browser: choose or drop one PDF, or
 an image of each page, check their order in the list (images are sorted by name, `page 2`
@@ -108,6 +117,9 @@ Then open http://localhost:8000/. Settings are passed as environment variables
 - **Jobs are kept in the `/data` volume.** The app runs as user `app` (uid 10001), so a host
   directory mounted there must be writable by that uid (`chown 10001 <dir>`); a named volume,
   as above, needs nothing.
+- **Text is read in English only.** The image carries Tesseract's English data, so titles,
+  lyrics, chord names and tempo words reach the MusicXML, but lyrics in other languages
+  aren't recognised.
 - **Health check.** `GET /health` answers `200` when the Audiveris launcher exists and may be
   run and `DATA_DIR` is writable, and `503` naming the check that failed otherwise, so Docker
   marks the container unhealthy. It never starts Audiveris itself.
@@ -154,3 +166,7 @@ uv run ruff check . && uv run ruff format --check .
 
 Audiveris is AGPL-3.0. This app runs it, unmodified, as a separate program. If you host the
 app publicly, link to the Audiveris source (https://github.com/Audiveris/audiveris).
+
+The English OCR data the Docker image carries (`eng.traineddata`, downloaded by
+`scripts/install-ocr-data.sh`) is Tesseract's model from
+[tesseract-ocr/tessdata](https://github.com/tesseract-ocr/tessdata), Apache-2.0.

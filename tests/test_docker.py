@@ -69,9 +69,31 @@ def test_runtime_has_fonts_for_audiveris_and_no_build_tools():
     installs = " ".join(re.findall(r"apt-get install ([^&]*)", runtime))
     assert "fontconfig" in installs
     assert "fonts-dejavu-core" in installs
-    for tool in ("curl", "build-essential", "gcc", "uv"):
+    # Not the tesseract program, nor Ubuntu's LSTM-only data: Audiveris needs neither.
+    for tool in ("curl", "build-essential", "gcc", "uv", "tesseract-ocr"):
         assert not re.search(rf"\b{tool}\b", installs), tool
     assert "--from=build /opt/audiveris" in runtime
+
+
+def test_runtime_has_ocr_language_data_where_tessdata_prefix_points():
+    # Audiveris logs "No installed OCR languages" and reads no text without it. It takes
+    # TESSDATA_PREFIX as the folder holding the .traineddata files, not its parent.
+    build = next(stage for stage in stages() if re.match(r"\S+ AS build\b", stage))
+    runtime = stages()[-1]
+    assert re.search(r"install-ocr-data\.sh /opt/tessdata\b", build)
+    assert "--from=build /opt/tessdata /opt/tessdata" in runtime
+    assert re.search(r"^ENV .*TESSDATA_PREFIX=/opt/tessdata(\s|$)", runtime, flags=re.MULTILINE)
+
+
+def test_ocr_data_is_pinned_by_checksum():
+    script = (ROOT / "scripts/install-ocr-data.sh").read_text()
+    assert re.search(r'^TAG="[\w.]+"$', script, flags=re.MULTILINE)
+    assert re.search(r'^SHA256="[0-9a-f]{64}"$', script, flags=re.MULTILINE)
+    assert "sha256sum -c" in script
+    # Ubuntu's tesseract-ocr-eng is LSTM-only; Audiveris 5.9 needs the legacy engine's data.
+    assert "tesseract-ocr/tessdata/" in script
+    for name in ("tessdata_fast", "tessdata_best"):
+        assert name not in script
 
 
 def test_runs_as_a_user_with_data_in_a_volume():
@@ -119,6 +141,7 @@ def test_dockerignore_keeps_out(path):
         "src/sheet_to_midi/app.py",
         "src/sheet_to_midi/static/index.html",
         "scripts/install-audiveris.sh",
+        "scripts/install-ocr-data.sh",
     ],
 )
 def test_dockerignore_keeps_what_the_build_copies(path):

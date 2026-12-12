@@ -35,6 +35,11 @@ RUN apt-get update \
 COPY scripts/install-audiveris.sh /tmp/install-audiveris.sh
 RUN /tmp/install-audiveris.sh /opt/audiveris
 
+# The English data for the Tesseract library inside Audiveris: without it Audiveris logs
+# "No installed OCR languages" and reads no text (titles, lyrics, chord names, tempo words).
+COPY scripts/install-ocr-data.sh /tmp/install-ocr-data.sh
+RUN /tmp/install-ocr-data.sh /opt/tessdata
+
 # uv, only in this stage: from PyPI rather than an image, so the build needs no registry
 # beyond Docker Hub, and pinned by the hash of its manylinux x86_64 wheel.
 ARG UV_VERSION=0.11.32
@@ -70,11 +75,14 @@ RUN useradd --create-home --uid 10001 --user-group app \
     && mkdir /data && chown app:app /data
 
 COPY --from=build /opt/audiveris /opt/audiveris
+COPY --from=build /opt/tessdata /opt/tessdata
 COPY --from=build /app/.venv /app/.venv
 
+# Audiveris takes TESSDATA_PREFIX as the folder holding the .traineddata files itself.
 ENV PATH=/app/.venv/bin:$PATH \
     PYTHONUNBUFFERED=1 \
     AUDIVERIS_BIN=/opt/audiveris/opt/audiveris/bin/Audiveris \
+    TESSDATA_PREFIX=/opt/tessdata \
     DATA_DIR=/data \
     PORT=8000
 
