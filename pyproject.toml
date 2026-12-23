@@ -3,6 +3,8 @@ name = "sheet-to-midi"
 version = "0.1.0"
 description = "Web app that transcribes sheet music (image or PDF) into MIDI"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
@@ -12,6 +14,9 @@ dependencies = [
     "python-multipart>=0.0.34",
     "uvicorn[standard]>=0.32",
 ]
+
+[project.urls]
+Repository = "https://github.com/markdjames/sheet-to-midi"
 
 [project.optional-dependencies]
 # The desktop app's window (desktop.py). Without it the page opens in the default browser.

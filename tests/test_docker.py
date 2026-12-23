@@ -138,6 +138,7 @@ def test_dockerignore_keeps_out(path):
         "pyproject.toml",
         "uv.lock",
         "README.md",
+        "LICENSE",
         "src/sheet_to_midi/app.py",
         "src/sheet_to_midi/static/index.html",
         "scripts/install-audiveris.sh",

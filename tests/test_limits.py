@@ -387,7 +387,7 @@ def test_a_pdf_page_within_the_size_limit_is_accepted(tmp_path):
 REPORTS_ITS_ENVIRONMENT = """
     out="$5"; shift 5
     echo "heap: $_JAVA_OPTIONS" > "$out/report.txt"
-    echo "nice: $(nice)" >> "$out/report.txt"
+    echo "nice: $(ps -o nice= -p $$ | tr -d ' ')" >> "$out/report.txt"
     for page in "$@"; do echo "<score/>" > "$out/$(basename "$page" .png).mxl"; done
 """
 
