@@ -9,7 +9,7 @@
     <script src="/static/app.js" defer></script>
   </head>
   <body data-max-upload-bytes="{{max_upload_bytes}}" data-max-upload-mb="{{max_upload_mb}}"
-        data-max-pages="{{max_pages}}">
+        data-max-pages="{{max_pages}}" data-desktop="{{desktop}}">
     <main>
       <h1>Sheet to MIDI</h1>
       <p class="lead">Upload printed sheet music and get it back as MIDI and MusicXML.</p>
@@ -75,8 +75,9 @@
           <a id="download-midi" class="button" href="#" download>Download MIDI</a>
           <a id="download-musicxml" class="button secondary" href="#" download>Download MusicXML</a>
         </p>
+        <p id="save-message" class="player-message" role="status"></p>
         <p class="note">Recognition isn't perfect. Open the MusicXML in
-          <a href="https://musescore.org/">MuseScore</a> (free) to fix mistakes, then export MIDI
+          <a href="https://musescore.org/" target="_blank" rel="noopener">MuseScore</a> (free) to fix mistakes, then export MIDI
           from there.</p>
 
         <section class="listen" aria-labelledby="listen-heading">
@@ -147,11 +148,11 @@
 
       <footer class="privacy" aria-labelledby="privacy-heading">
         <h2 id="privacy-heading">Your files</h2>
-        <p>Your file is read on this server and isn't shared with anyone else. It and everything
-          made from it are deleted {{retention}} after the conversion finishes, or straight away
+        <p>{{file_use}} It and everything
+          made from it are deleted {{files_kept}}, or straight away
           when you choose Delete my files.</p>
-        <p>Music recognition by <a href="https://github.com/Audiveris/audiveris">Audiveris</a>,
-          free software under the <a href="https://www.gnu.org/licenses/agpl-3.0.html">GNU
+        <p>Music recognition by <a href="https://github.com/Audiveris/audiveris" target="_blank" rel="noopener">Audiveris</a>,
+          free software under the <a href="https://www.gnu.org/licenses/agpl-3.0.html" target="_blank" rel="noopener">GNU
           AGPL-3.0</a> licence.</p>
       </footer>
     </main>
