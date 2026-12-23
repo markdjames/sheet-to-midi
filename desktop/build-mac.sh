@@ -42,7 +42,9 @@ rm -rf dist/sheet-to-midi  # the same files as the .app, outside a bundle
 curl -fsSL --retry 3 -o "$work/audiveris.dmg" \
   "$AUDIVERIS_REPO/releases/download/$AUDIVERIS/Audiveris-$AUDIVERIS-macosx-arm64.dmg"
 echo "$AUDIVERIS_SHA256  $work/audiveris.dmg" | shasum -a 256 -c -
-hdiutil attach "$work/audiveris.dmg" -nobrowse -readonly -quiet -mountpoint "$work/mount"
+# The image shows Audiveris's licence and waits for a "Y" before it opens.
+PAGER=cat hdiutil attach "$work/audiveris.dmg" -nobrowse -readonly -mountpoint "$work/mount" \
+  <<< "Y" > "$work/attach.log" || { tail -20 "$work/attach.log" >&2; exit 1; }
 resources="$APP/Contents/Resources"
 ditto "$work/mount/Audiveris.app" "$resources/Audiveris.app"
 
@@ -68,5 +70,5 @@ codesign --verify --strict "$APP"
 mkdir "$work/dmg"
 ditto "$APP" "$work/dmg/Sheet to MIDI.app"
 ln -s /Applications "$work/dmg/Applications"
-hdiutil create -volname "Sheet to MIDI" -srcfolder "$work/dmg" -format UDZO -quiet "$DMG"
+hdiutil create -volname "Sheet to MIDI" -srcfolder "$work/dmg" -format UDZO "$DMG"
 du -sh "$APP" "$DMG"
