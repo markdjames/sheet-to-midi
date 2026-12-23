@@ -19,7 +19,10 @@ desktop = ["pywebview>=6.2.1"]
 
 [dependency-groups]
 # What desktop/build-mac.sh packages the Mac app with.
-package = ["pyinstaller>=6.11"]
+package = [
+    "dmgbuild>=2.0 ; sys_platform == 'darwin'",
+    "pyinstaller>=6.11",
+]
 dev = [
     "httpx>=0.27",
     "pypdf>=7.3.1",

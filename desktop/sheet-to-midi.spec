@@ -38,6 +38,7 @@ if sys.platform == "darwin":
     app = BUNDLE(
         files,
         name="Sheet to MIDI.app",
+        icon=os.path.join(SPECPATH, "icon.icns"),
         bundle_identifier="com.github.markdjames.sheet-to-midi",
         version=os.environ.get("APP_VERSION", "0.1.0"),
         info_plist={

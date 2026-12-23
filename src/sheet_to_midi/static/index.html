@@ -5,29 +5,26 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Sheet to MIDI</title>
     <link rel="stylesheet" href="/static/style.css">
+    <link rel="icon" href="/static/art/icon.png">
     <script src="/static/files.js" defer></script>
+    <script src="/static/tracker.js" defer></script>
+    <script src="/static/stage.js" defer></script>
     <script src="/static/app.js" defer></script>
   </head>
   <body data-max-upload-bytes="{{max_upload_bytes}}" data-max-upload-mb="{{max_upload_mb}}"
         data-max-pages="{{max_pages}}" data-desktop="{{desktop}}">
     <main>
-      <h1>Sheet to MIDI</h1>
-      <p class="lead">Upload printed sheet music and get it back as MIDI and MusicXML.</p>
+      <header class="top">
+        <h1><img src="/static/art/wordmark.png" alt="Sheet to MIDI" width="246" height="21"></h1>
+        <p class="lead">Turn printed sheet music into MIDI and MusicXML.</p>
+      </header>
 
       <section id="choose" aria-labelledby="choose-heading">
         <h2 id="choose-heading" class="visually-hidden">Choose your files</h2>
         <p id="notice" class="notice" hidden></p>
-        <p class="field pages-field">
-          <label for="pages-choice">Pages <span class="optional">(optional)</span></label>
-          <input id="pages-choice" name="pages" type="text" inputmode="numeric" autocomplete="off"
-                 spellcheck="false" maxlength="200" placeholder="All" aria-describedby="pages-hint">
-          <span id="pages-hint" class="hint">Which pages to convert, for example 1-3,5, counting
-            the pages of a PDF or the images in the order listed. Leave it blank for every
-            page.</span>
-        </p>
         <div id="drop" class="drop">
-          <p class="drop-title">Drop files here</p>
-          <p>or</p>
+          <img class="drop-score" src="/static/art/score.png" alt="">
+          <p class="drop-title">Drop your sheet music here</p>
           <input id="file" type="file" class="visually-hidden" multiple
                  accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg"
                  aria-describedby="limits">
@@ -37,10 +34,18 @@
         </div>
 
         <section id="chosen" class="chosen" aria-labelledby="chosen-heading" hidden>
-          <h2 id="chosen-heading" tabindex="-1">Chosen files</h2>
+          <h2 id="chosen-heading" tabindex="-1">Page order</h2>
           <p class="hint">The pages are read in this order. Images are sorted by name; move one
             up or down to change it.</p>
           <ol id="chosen-list" class="chosen-list"></ol>
+          <p class="field pages-field">
+            <label for="pages-choice">Pages <span class="optional">(optional)</span></label>
+            <input id="pages-choice" name="pages" type="text" inputmode="numeric" autocomplete="off"
+                   spellcheck="false" maxlength="200" placeholder="All" aria-describedby="pages-hint">
+            <span id="pages-hint" class="hint">Which pages to convert, for example 1-3,5, counting
+              the pages of a PDF or the images in the order listed. Leave it blank for every
+              page.</span>
+          </p>
           <p id="chosen-problem" class="error" role="alert"></p>
           <p class="convert">
             <button type="button" id="convert" class="button">Convert</button>
@@ -62,71 +67,84 @@
       <section id="progress" aria-labelledby="progress-heading" hidden>
         <h2 id="progress-heading" tabindex="-1">Working on it</h2>
         <p id="file-name" class="file-name"></p>
+        <canvas id="dissolve" class="dissolve" width="924" height="432" aria-hidden="true"></canvas>
         <div class="working">
-          <div class="spinner" aria-hidden="true"></div>
-          <p id="stage" class="stage"></p>
+          <ol id="steps" class="steps" aria-hidden="true">
+            <li data-stage="rendering">Read the pages</li>
+            <li data-stage="recognising">Recognise the music</li>
+            <li data-stage="converting">Make the MIDI</li>
+          </ol>
+          <div>
+            <p id="stage" class="stage"></p>
+            <p id="pages" class="pages"></p>
+          </div>
         </div>
-        <p id="pages" class="pages"></p>
       </section>
 
       <section id="done" aria-labelledby="done-heading" hidden>
         <h2 id="done-heading" tabindex="-1">Your music is ready</h2>
-        <p class="downloads">
-          <a id="download-midi" class="button" href="#" download>Download MIDI</a>
-          <a id="download-musicxml" class="button secondary" href="#" download>Download MusicXML</a>
-        </p>
-        <p id="save-message" class="player-message" role="status"></p>
-        <p class="note">Recognition isn't perfect. Open the MusicXML in
-          <a href="https://musescore.org/" target="_blank" rel="noopener">MuseScore</a> (free) to fix mistakes, then export MIDI
-          from there.</p>
-
-        <section class="listen" aria-labelledby="listen-heading">
-          <h3 id="listen-heading">Listen</h3>
-          <div class="midi-options" role="group" aria-labelledby="midi-options-heading">
-            <h4 id="midi-options-heading" class="visually-hidden">Change the MIDI</h4>
-            <p class="field">
-              <label for="tempo">Tempo (beats a minute)</label>
-              <input id="tempo" type="number" min="20" max="300" step="1" inputmode="numeric"
-                     aria-describedby="tempo-hint">
-              <span id="tempo-hint" class="hint">From 20 to 300.</span>
+        <div id="scopes" class="scopes" aria-hidden="true"></div>
+        <div class="desk">
+          <section class="preview" aria-labelledby="preview-heading">
+            <h3 id="preview-heading" class="visually-hidden">Listen and check what was recognised</h3>
+            <div class="view-switch" role="group" aria-label="Show">
+              <button type="button" id="show-pattern" class="button secondary" aria-pressed="true">Pattern</button>
+              <button type="button" id="show-city" class="button secondary" aria-pressed="false">Score City</button>
+              <button type="button" id="show-score" class="button secondary" aria-pressed="false">Score</button>
+              <button type="button" id="show-original" class="button secondary" aria-pressed="false">Original pages</button>
+            </div>
+            <div id="pattern" class="pattern" role="img" aria-label="The recognised notes, row by row">
+              <div class="row pattern-parts"></div>
+              <div class="rows"></div>
+            </div>
+            <canvas id="city" class="city" role="img" aria-label="The recognised notes as a city of towers" hidden></canvas>
+            <div id="score" class="score" role="img" aria-labelledby="score-summary" hidden></div>
+            <div id="original" class="original" hidden></div>
+            <div class="player">
+              <button type="button" id="play" class="button" disabled>Play</button>
+              <button type="button" id="stop" class="button secondary" disabled>Stop</button>
+              <label for="position" class="visually-hidden">Position</label>
+              <input type="range" id="position" min="0" max="0" step="0.1" value="0" disabled>
+              <span id="time" class="time" aria-hidden="true">0:00 / 0:00</span>
+            </div>
+            <p id="player-message" class="player-message" role="status"></p>
+            <p id="score-summary" class="score-summary"></p>
+          </section>
+          <div class="side">
+            <p class="downloads">
+              <a id="download-midi" class="button" href="#" download>Download MIDI</a>
+              <a id="download-musicxml" class="button secondary" href="#" download>Download MusicXML</a>
             </p>
-            <p class="field">
-              <label for="instrument">Instrument</label>
-              <select id="instrument">
-                <option value="">Keep original</option>
-                <option value="0">Piano</option>
-                <option value="48">Strings</option>
-                <option value="73">Flute</option>
-                <option value="71">Clarinet</option>
-                <option value="56">Trumpet</option>
-                <option value="24">Guitar</option>
-                <option value="19">Organ</option>
-                <option value="52">Choir aahs</option>
-              </select>
-            </p>
+            <p id="save-message" class="player-message" role="status"></p>
+            <p class="note">Recognition isn't perfect. Open the MusicXML in
+              <a href="https://musescore.org/" target="_blank" rel="noopener">MuseScore</a> (free) to fix mistakes, then export MIDI
+              from there.</p>
+            <div class="midi-options" role="group" aria-labelledby="midi-options-heading">
+              <h3 id="midi-options-heading" class="visually-hidden">Change the MIDI</h3>
+              <p class="field">
+                <label for="tempo">Tempo (beats a minute)</label>
+                <input id="tempo" type="number" min="20" max="300" step="1" inputmode="numeric"
+                       aria-describedby="tempo-hint">
+                <span id="tempo-hint" class="hint">From 20 to 300.</span>
+              </p>
+              <p class="field">
+                <label for="instrument">Instrument</label>
+                <select id="instrument">
+                  <option value="">Keep original</option>
+                  <option value="0">Piano</option>
+                  <option value="48">Strings</option>
+                  <option value="73">Flute</option>
+                  <option value="71">Clarinet</option>
+                  <option value="56">Trumpet</option>
+                  <option value="24">Guitar</option>
+                  <option value="19">Organ</option>
+                  <option value="52">Choir aahs</option>
+                </select>
+              </p>
+            </div>
+            <p id="options-message" class="player-message" role="status"></p>
           </div>
-          <p id="options-message" class="player-message" role="status"></p>
-          <div class="player">
-            <button type="button" id="play" class="button" disabled>Play</button>
-            <button type="button" id="stop" class="button secondary" disabled>Stop</button>
-            <label for="position" class="visually-hidden">Position</label>
-            <input type="range" id="position" min="0" max="0" step="1" value="0" disabled>
-            <span id="time" class="time" aria-hidden="true">0:00 / 0:00</span>
-          </div>
-          <p id="player-message" class="player-message" role="status"></p>
-        </section>
-
-        <section class="preview" aria-labelledby="preview-heading">
-          <h3 id="preview-heading">Check what was recognised</h3>
-          <div class="view-switch" role="group" aria-label="Show">
-            <button type="button" id="show-score" class="button secondary" aria-pressed="true">Recognised score</button>
-            <button type="button" id="show-original" class="button secondary" aria-pressed="false">Original pages</button>
-          </div>
-          <p id="score-summary" class="score-summary"></p>
-          <div id="score" class="score" role="img" aria-labelledby="score-summary"></div>
-          <div id="original" class="original" hidden></div>
-        </section>
-
+        </div>
         <div class="finish">
           <button type="button" class="button secondary again">Convert another file</button>
           <button type="button" id="delete" class="button secondary">Delete my files</button>
