@@ -1,0 +1,53 @@
+name: Release
+
+# Push a tag such as v0.2.0 (the version in pyproject.toml) to build and test the Mac app and
+# draft a release with it. Publish the draft by hand from the repo's Releases page.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag against pyproject.toml
+        run: |
+          version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -1)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but pyproject.toml says $version."
+            exit 1
+          fi
+
+  mac:
+    needs: version
+    uses: ./.github/workflows/desktop-mac.yml
+
+  draft:
+    needs: mac
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: sheet-to-midi-mac
+          path: build
+
+      # Audiveris's source goes beside the app that contains it, as its licence asks.
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir release
+          find build \( -name '*.dmg' -o -name '*-source.tar.gz' \) -exec mv {} release/ \;
+          test "$(ls release | wc -l)" -eq 2
+          (cd release && sha256sum -- * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --draft --generate-notes

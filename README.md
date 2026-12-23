@@ -1,10 +1,15 @@
 # Sheet to MIDI
 
-A web app that transcribes sheet music into MIDI. Upload a PDF or images of a printed score
-(one per page) and download a MIDI file, plus the MusicXML it was made from so you can fix recognition errors
-in a notation editor such as MuseScore.
+Turn printed sheet music into MIDI. Give it a PDF, or an image of each page, and get back a MIDI
+file, plus the MusicXML it was made from so you can fix recognition errors in a notation editor
+such as MuseScore. Use it as a Mac app, or run it on your own server.
 
-Status: early development. The pipeline is being built ticket by ticket; see CLAUDE.md.
+![A finished conversion, playing: the notes of each part scroll by row by row, as in a 90s music tracker](docs/pattern.png)
+
+You can listen to the result and check it against the original pages, or watch it go by as Score
+City:
+
+![Score City: the notes as coloured towers along a road](docs/city.png)
 
 ## How it works
 
@@ -17,14 +22,13 @@ produce more errors.
 
 ## Mac app
 
-For Apple silicon Macs there is an app with everything inside: nothing else to install, and
-your files stay on the computer. It isn't published yet; the "Mac app" workflow builds it (the
-`sheet-to-midi-mac` artifact of a run), or build it on a Mac with
-[uv](https://docs.astral.sh/uv/) by running `desktop/build-mac.sh`.
+For Apple silicon Macs. Everything is inside, so there is nothing else to install, and your
+files stay on your computer.
 
-Open the `.dmg` and drag Sheet to MIDI to Applications. The app isn't signed with an Apple
-account, so the first time macOS refuses to open it: go to System Settings → Privacy & Security,
-scroll down and choose Open Anyway.
+1. Download the `.dmg` from [Releases](https://github.com/markdjames/sheet-to-midi/releases).
+2. Open it and drag Sheet to MIDI to Applications.
+3. The app isn't signed with an Apple account, so macOS refuses to open it the first time. Go to
+   System Settings → Privacy & Security, scroll down and choose Open Anyway.
 
 Its limits are looser than the server's: 200 MB and 100 pages an upload, and no hourly
 limit. Quitting the app deletes the files of every conversion, so save the results you want first
@@ -32,16 +36,31 @@ limit. Quitting the app deletes the files of every conversion, so save the resul
 (`app.log`), in
 `~/Library/Application Support/Sheet to MIDI`.
 
-To run the same thing from source, `uv run python -m sheet_to_midi.desktop` (add
+To build it yourself, run `desktop/build-mac.sh` on an Apple silicon Mac with
+[uv](https://docs.astral.sh/uv/).
+
+To run the desktop version from source, `uv run python -m sheet_to_midi.desktop` (add
 `--extra desktop` for a window of its own instead of your browser).
 
-## Running locally
+## Running from source
 
-Needs [uv](https://docs.astral.sh/uv/) and Linux x86_64 (Audiveris is installed from its Ubuntu
-package; on other systems, [run it with Docker](#run-with-docker)).
+Needs [uv](https://docs.astral.sh/uv/) and Audiveris. On Linux x86_64 a script installs it from
+its Ubuntu package:
 
 ```sh
 export AUDIVERIS_BIN="$(scripts/install-audiveris.sh)"
+```
+
+On a Mac, use the copy inside the Sheet to MIDI app, or
+[Audiveris's own download](https://github.com/Audiveris/audiveris/releases):
+
+```sh
+export AUDIVERIS_BIN="/Applications/Sheet to MIDI.app/Contents/Resources/Audiveris.app/Contents/MacOS/Audiveris"
+```
+
+On anything else, [run it with Docker](#run-with-docker). Then:
+
+```sh
 export TESSDATA_PREFIX="$(scripts/install-ocr-data.sh)"
 uv sync
 uv run uvicorn sheet_to_midi.app:app --reload
@@ -182,7 +201,14 @@ uv run pytest          # tests marked `audiveris` are skipped unless AUDIVERIS_B
 uv run ruff check . && uv run ruff format --check .
 ```
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md), and [SECURITY.md](SECURITY.md) for reporting a
+vulnerability.
+
 ## Licences
+
+Sheet to MIDI is released under the [MIT licence](LICENSE). The software it uses has its own:
 
 Audiveris is AGPL-3.0. This app runs it, unmodified, as a separate program. If you host the
 app publicly, link to the Audiveris source (https://github.com/Audiveris/audiveris).
@@ -190,3 +216,7 @@ app publicly, link to the Audiveris source (https://github.com/Audiveris/audiver
 The English OCR data the Docker image carries (`eng.traineddata`, downloaded by
 `scripts/install-ocr-data.sh`) is Tesseract's model from
 [tesseract-ocr/tessdata](https://github.com/tesseract-ocr/tessdata), Apache-2.0.
+
+The Mac app also contains Python and the packages the app needs; their licences are in
+`Contents/Resources/licenses` inside it. The page's vendored scripts are listed in
+[static/vendor](src/sheet_to_midi/static/vendor/README.md).

@@ -1,10 +1,11 @@
 name: Mac app
 
-# Mac minutes cost ten times Linux ones on a private repo, so this runs only when the
-# packaging changes, or by hand.
+# Slow, so it runs only when the packaging changes, by hand, or for a release (release.yml).
 on:
   workflow_dispatch:
+  workflow_call:
   push:
+    branches: ["**"]  # not tags, which ignore `paths` and would build a release twice
     paths:
       - desktop/**
       - src/sheet_to_midi/desktop.py
