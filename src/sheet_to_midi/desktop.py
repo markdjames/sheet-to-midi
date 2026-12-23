@@ -15,6 +15,7 @@ import logging
 import logging.handlers
 import os
 import secrets
+import shutil
 import socket
 import sys
 import threading
@@ -23,18 +24,20 @@ import urllib.error
 import urllib.request
 import uuid
 import webbrowser
+from collections.abc import Callable
 from contextlib import suppress
-from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
-from typing import IO
+from typing import IO, Literal
 from urllib.parse import parse_qs
 
 import uvicorn
+from fastapi import FastAPI, HTTPException
 from starlette.datastructures import Headers
+from starlette.requests import cookie_parser
 from starlette.responses import PlainTextResponse, RedirectResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from sheet_to_midi.app import create_app
+from sheet_to_midi.app import create_app, download_name, finished_job
 from sheet_to_midi.config import Settings
 from sheet_to_midi.omr import AudiverisEngine, make_engine
 
@@ -47,6 +50,7 @@ START_TIMEOUT_S = 30
 STOP_TIMEOUT_S = 5
 SELF_TEST_TIMEOUT_S = 300
 LOG_MAX_BYTES = 1_000_000
+SAVE_FAILED = "Couldn't save the file there. Try another folder."
 
 
 class LocalOnly:
@@ -93,11 +97,9 @@ class LocalOnly:
 
 
 def _cookie(headers: Headers) -> str:
-    try:
-        morsel = SimpleCookie(headers.get("cookie", "")).get(COOKIE)
-    except CookieError:
-        return ""
-    return morsel.value if morsel else ""
+    # Not SimpleCookie, which drops them all when it can't read one: a browser also sends the
+    # cookies of every other program on 127.0.0.1, whatever its port.
+    return cookie_parser(headers.get("cookie", "")).get(COOKIE, "")
 
 
 class LocalServer:
@@ -110,10 +112,23 @@ class LocalServer:
         self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self._socket.bind((HOST, 0))
         self.address = f"{HOST}:{self._socket.getsockname()[1]}"
-        self.guard = LocalOnly(create_app(settings, engine=engine), self.token, self.address)
+        self._jobs_dir = settings.data_dir / "jobs"
+        # Asks where to save a file of this name: a path, or None if the person cancels. Set
+        # once there is a window to ask in.
+        self.ask_where: Callable[[str], Path | None] | None = None
+        self._saving = threading.Lock()
+        app = create_app(settings, engine=engine)
+        self._add_save(app)
+        self.guard = LocalOnly(app, self.token, self.address)
         # No access log: it would hold the token.
         self._server = uvicorn.Server(
-            uvicorn.Config(self.guard, log_config=None, access_log=False, ws="none")
+            uvicorn.Config(
+                self.guard,
+                log_config=None,
+                access_log=False,
+                ws="none",
+                timeout_graceful_shutdown=2,
+            )
         )
         self._thread = threading.Thread(
             target=self._server.run, kwargs={"sockets": [self._socket]}, daemon=True
@@ -124,7 +139,41 @@ class LocalServer:
         """The address that opens the page; it holds the token, so never log it."""
         return f"http://{self.address}/?token={self.token}"
 
+    def _add_save(self, app: FastAPI) -> None:
+        store = app.state.jobs
+
+        @app.post("/desktop/save/{job_id}/{kind}")
+        def save(job_id: str, kind: Literal["midi", "musicxml"]) -> dict[str, str | None]:
+            """Ask where to save a result and write it there, replacing what is there (the
+            dialog has asked). `saved` is the name it got, or null if the person cancelled."""
+            job = finished_job(store, job_id)
+            if self.ask_where is None:
+                raise HTTPException(501, "There is no window to ask in.")
+            path, suffix = (
+                (store.midi(job.id), ".mid")
+                if kind == "midi"
+                else (store.musicxml(job.id), ".musicxml")
+            )
+            # A second click while the dialog is open.
+            if not self._saving.acquire(blocking=False):
+                return {"saved": None}
+            try:
+                data = path.read_bytes()
+                target = self.ask_where(download_name(job.filename, suffix, ascii_only=False))
+                if target is None:
+                    return {"saved": None}
+                target.write_bytes(data)
+            except OSError as error:
+                # Its text would name the file.
+                log.warning("Couldn't save a result: %s", type(error).__name__)
+                raise HTTPException(500, SAVE_FAILED) from None
+            finally:
+                self._saving.release()
+            return {"saved": target.name}
+
     def start(self) -> None:
+        # What a crash left behind: no page leads to an earlier run's jobs.
+        self._delete_jobs()
         self._thread.start()
         deadline = time.monotonic() + START_TIMEOUT_S
         while not self._server.started:
@@ -133,11 +182,17 @@ class LocalServer:
             time.sleep(0.02)
 
     def stop(self) -> None:
-        """Stop Audiveris if it is running, then the server."""
+        """Stop Audiveris if it is running, then the server, and delete every job. Harmless to
+        call again."""
         if self.engine is not None:
             self.engine.stop()
         self._server.should_exit = True
-        self._thread.join(STOP_TIMEOUT_S)
+        if self._thread.is_alive():
+            self._thread.join(STOP_TIMEOUT_S)
+        self._delete_jobs()
+
+    def _delete_jobs(self) -> None:
+        shutil.rmtree(self._jobs_dir, ignore_errors=True)
 
 
 def bundled(name: str) -> Path | None:
@@ -166,7 +221,7 @@ def desktop_settings(data: Path) -> Settings:
         max_queued_jobs=100,
         rate_limit_per_hour=1_000_000,
         audiveris_max_heap="4g",
-        # The page has no list of past jobs, so this only clears up after a window left open.
+        # For an app left open: quitting deletes every job.
         retention_minutes=7 * 24 * 60,
         desktop=True,
     )
@@ -187,22 +242,53 @@ def lock(data: Path) -> IO[str] | None:
 
 def show(server: LocalServer) -> None:
     """Show the page until its window is closed (or, in the browser, until Ctrl-C)."""
+    if _show_window(server):
+        return
+    webbrowser.open(server.url)
+    print(f"{APP_NAME} is open in your browser. Press Ctrl-C here to quit.")
+    with suppress(KeyboardInterrupt):
+        threading.Event().wait()
+
+
+def _show_window(server: LocalServer) -> bool:
+    """Show the window until it is closed; False if this computer can't show one."""
     try:
         import webview
     except ImportError:
-        webbrowser.open(server.url)
-        print(f"{APP_NAME} is open in your browser. Press Ctrl-C here to quit.")
-        with suppress(KeyboardInterrupt):
-            threading.Event().wait()
-        return
-    webview.settings["ALLOW_DOWNLOADS"] = True
-    webview.create_window(APP_NAME, server.url, width=1000, height=820, min_size=(480, 480))
-    webview.start()
+        return False
+    window = webview.create_window(
+        APP_NAME, server.url, width=1000, height=820, min_size=(480, 480)
+    )
+    # Quitting from the menu or with Cmd-Q ends the process on a Mac without returning from
+    # webview.start(), so the clean-up has to happen here, however the window is closed.
+    window.events.closing += server.stop
+
+    def ask_where(name: str) -> Path | None:
+        downloads = Path.home() / "Downloads"
+        chosen = window.create_file_dialog(
+            webview.FileDialog.SAVE, directory=str(downloads), save_filename=name
+        )
+        if not chosen:
+            return None
+        return Path(chosen if isinstance(chosen, str) else chosen[0])
+
+    server.ask_where = ask_where
+    try:
+        webview.start()
+    except webview.WebViewException as error:
+        # Installed, but without a GUI toolkit it can use (GTK or Qt, on Linux).
+        log.warning("Can't open a window: %s", error)
+        server.ask_where = None
+        return False
+    return True
 
 
-def self_test(server: LocalServer, image: Path) -> str | None:
+def self_test(server: LocalServer, image: Path, *, quit_midway: bool = False) -> str | None:
     """Convert `image` through the running app and check that the window loaded the page.
-    Returns what went wrong, or None. The packaging build runs this on the finished app."""
+    Returns what went wrong, or None. The packaging build runs this on the finished app.
+
+    With `quit_midway`, quit the Mac app as Cmd-Q does once Audiveris is running; the build
+    then checks that it left nothing behind."""
     if not server.guard.page_loaded.wait(60):
         return "The window didn't load the page."
 
@@ -226,22 +312,40 @@ def self_test(server: LocalServer, image: Path) -> str | None:
         job = json.loads(request("/api/jobs", body, f"multipart/form-data; boundary={boundary}"))
         deadline = time.monotonic() + SELF_TEST_TIMEOUT_S
         while job["status"] not in ("done", "failed"):
+            if quit_midway and server.engine is not None and server.engine.running:
+                _quit_like_cmd_q()
+                time.sleep(30)
+                return "The app didn't quit."
             if time.monotonic() > deadline:
                 return "The conversion took too long."
-            time.sleep(1)
+            time.sleep(0.1 if quit_midway else 1)
             job = json.loads(request(f"/api/jobs/{job['id']}"))
         if job["status"] == "failed":
             return f"The conversion failed: {job['error']}"
         if not request(job["downloads"]["midi"]).startswith(b"MThd"):
             return "The result isn't a MIDI file."
+        if b"<score-partwise" not in request(job["downloads"]["musicxml"]):
+            return "The result isn't a MusicXML file."
+        if quit_midway:
+            return "The conversion finished before the app could quit."
     except (urllib.error.URLError, TimeoutError) as error:
         return f"A request failed: {error}"
     return None
 
 
-def _run_self_test(server: LocalServer, image: Path, result: list[str | None]) -> None:
+def _quit_like_cmd_q() -> None:
+    from AppKit import NSApp
+    from PyObjCTools import AppHelper
+
+    print("Quitting while Audiveris is running.", flush=True)
+    AppHelper.callAfter(NSApp.terminate_, None)
+
+
+def _run_self_test(
+    server: LocalServer, image: Path, quit_midway: bool, result: list[str | None]
+) -> None:
     try:
-        result[0] = self_test(server, image)
+        result[0] = self_test(server, image, quit_midway=quit_midway)
     except Exception as error:
         result[0] = repr(error)
     finally:
@@ -253,8 +357,14 @@ def _run_self_test(server: LocalServer, image: Path, result: list[str | None]) -
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="sheet-to-midi", description=APP_NAME)
-    parser.add_argument("--data-dir", type=Path, default=data_dir(), help="where jobs are kept")
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=data_dir(),
+        help="where the app keeps its files; the jobs in it are deleted on starting and quitting",
+    )
     parser.add_argument("--self-test", type=Path, metavar="IMAGE", help=argparse.SUPPRESS)
+    parser.add_argument("--quit-midway", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     held = lock(args.data_dir)
@@ -281,7 +391,9 @@ def main(argv: list[str] | None = None) -> int:
         if args.self_test:
             result = ["The window was closed before the test finished."]
             threading.Thread(
-                target=_run_self_test, args=(server, args.self_test, result), daemon=True
+                target=_run_self_test,
+                args=(server, args.self_test, args.quit_midway, result),
+                daemon=True,
             ).start()
         show(server)
     finally:

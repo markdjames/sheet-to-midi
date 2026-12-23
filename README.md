@@ -26,8 +26,10 @@ Open the `.dmg` and drag Sheet to MIDI to Applications. The app isn't signed wit
 account, so the first time macOS refuses to open it: go to System Settings → Privacy & Security,
 scroll down and choose Open Anyway.
 
-Its limits are looser than the server's: 200 MB and 100 pages an upload, no hourly limit, and
-files deleted after 7 days. They, and its log (`app.log`), are kept in
+Its limits are looser than the server's: 200 MB and 100 pages an upload, and no hourly
+limit. Quitting the app deletes the files of every conversion, so save the results you want first
+(an app left open deletes them after 7 days). Until then they are kept, with its log
+(`app.log`), in
 `~/Library/Application Support/Sheet to MIDI`.
 
 To run the same thing from source, `uv run python -m sheet_to_midi.desktop` (add

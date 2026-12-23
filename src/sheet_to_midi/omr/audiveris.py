@@ -46,6 +46,11 @@ class AudiverisEngine:
         self._running: set[subprocess.Popen[bytes]] = set()
         self._stopped = False
 
+    @property
+    def running(self) -> bool:
+        with self._lock:
+            return bool(self._running)
+
     def stop(self) -> None:
         """Kill any Audiveris that is running and start no more, for an app that is quitting."""
         with self._lock:
