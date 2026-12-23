@@ -45,6 +45,8 @@ def test_page_shows_this_deployments_limits(client):
         ("/static/style.css", "text/css", ".drop"),
         ("/static/app.js", "javascript", "/api/jobs"),
         ("/static/files.js", "javascript", "byName"),
+        ("/static/tracker.js", "javascript", "rowsPerBeat"),
+        ("/static/stage.js", "javascript", "dissolve"),
     ],
 )
 def test_static_assets_are_served(client, path, content_type, marker):
@@ -61,7 +63,7 @@ VENDOR = STATIC / "vendor"
 def test_page_uses_no_external_resources():
     external = re.compile(r'src="(https?:)?//|<link[^>]*href="(https?:)?//|url\(|@import')
     for path in STATIC.iterdir():
-        if path.is_file():
+        if path.suffix in {".html", ".css", ".js"}:
             text = path.read_text(encoding="utf-8")
             assert not external.search(text), f"{path.name} loads something from elsewhere"
 
@@ -140,20 +142,37 @@ def test_the_page_takes_several_files(client):
     assert "multiple" in file_input.group(0)
     assert 'id="chosen-list"' in page
     assert 'data-max-pages="3"' in page
-    # files.js defines what app.js uses, so it has to come first.
-    assert page.index('src="/static/files.js"') < page.index('src="/static/app.js"')
+    # They define what app.js uses, so they have to come first.
+    for name in ("files.js", "tracker.js", "stage.js"):
+        assert page.index(f'src="/static/{name}"') < page.index('src="/static/app.js"')
 
 
-def run_files_js(script: str) -> object:
-    """Run `script` in Node with files.js as `Files`, and return what it prints as JSON."""
+def test_the_pages_art_is_served(client):
+    paths = re.findall(r'(?:src|href)="(/static/art/[^"]+)"', client.get("/").text)
+    assert len(paths) == 3
+    for path in paths:
+        response = client.get(path)
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "image/png"
+
+
+def run_in_node(script: str, **modules: Path) -> object:
+    """Run `script` in Node with each module under its name, and return the JSON it prints."""
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node isn't installed")
-    program = f"const Files = require({json.dumps(str(STATIC / 'files.js'))});\n{script}"
+    requires = [
+        f"const {name} = require({json.dumps(str(path))});" for name, path in modules.items()
+    ]
+    program = "\n".join([*requires, script])
     result = subprocess.run(
         [node, "-e", program], capture_output=True, text=True, timeout=30, check=True
     )
     return json.loads(result.stdout)
+
+
+def run_files_js(script: str) -> object:
+    return run_in_node(script, Files=STATIC / "files.js")
 
 
 def test_the_file_list_sorts_by_name_with_numbers_as_numbers():
@@ -215,4 +234,91 @@ def test_the_page_refuses_what_the_server_would_before_uploading():
         "tooLarge": "These files are too large; the limit is 1 MB.",
         "notMusic": "File 2 of 2: This file isn't a PDF, PNG or JPEG. Upload one of those.",
         "constant": PDF_ALONE,
+    }
+
+
+def run_tracker_js(script: str) -> object:
+    return run_in_node(
+        script,
+        Tracker=STATIC / "tracker.js",
+        Tone=VENDOR / "tonejs-midi-2.0.28" / "Midi.js",
+    )
+
+
+def test_the_pattern_shows_a_real_midi_files_notes(tmp_path):
+    from sheet_to_midi.midi import MidiOptions, to_midi
+
+    midi = tmp_path / "score.mid"
+    fixture = Path(__file__).parent / "fixtures" / "c-major-scale.musicxml"
+    to_midi([fixture], midi, MidiOptions())
+    answer = run_tracker_js(
+        f"""
+        const midi = new Tone.Midi(require("fs").readFileSync({json.dumps(str(midi))}));
+        const music = Tracker.read(midi);
+        const cells = Tracker.pattern(music).map((row) => row[0]);
+        console.log(JSON.stringify({{
+          names: cells.flatMap((cell) => cell.notes.map((note) => note.name)),
+          held: cells.slice(0, 5).map((cell) => cell.held),
+          colours: cells.flatMap((cell) => cell.notes.map((note) => note.colour)),
+          rowsPerBeat: music.rowsPerBeat,
+        }}));
+        """
+    )
+    assert answer == {
+        "names": ["C-4", "D-4", "E-4", "F-4", "G-4", "A-4", "B-4", "C-5"],
+        "held": [False, True, True, True, False],
+        "colours": [5, 4, 3, 3, 2, 1, 0, 0],
+        "rowsPerBeat": 4,
+    }
+
+
+def test_the_pattern_leaves_out_drums_and_counts_the_notes_a_cell_has_no_room_for():
+    answer = run_tracker_js(
+        """
+        const note = (midi) => ({
+          midi, time: 0, duration: 1, velocity: 1, ticks: 0, durationTicks: 480,
+        });
+        const track = (name, channel, notes) => ({ name, channel, notes: notes.map(note) });
+        const music = Tracker.read({
+          header: { ppq: 480, timeSignatures: [], secondsToTicks: () => 0 },
+          tracks: [
+            track("Kit", 9, [35]),
+            track("Piano", 0, [60, 64, 67, 72, 76]),
+            track("", 1, []),
+            track("Piano", 1, [48]),
+          ],
+        });
+        const [first] = Tracker.pattern(music);
+        const cells = first.map((cell) => [cell.notes.length, cell.more]);
+        console.log(JSON.stringify([music.parts, cells]));
+        """
+    )
+    assert answer == [["Piano 1", "Piano 2"], [[3, 2], [1, 0]]]
+
+
+def test_the_pattern_picks_rows_that_fit_the_rhythm():
+    answer = run_tracker_js(
+        """
+        const every = (step) => Array.from({ length: 24 }, (_, index) => index * step);
+        console.log(JSON.stringify({
+          sixteenths: Tracker.rowsPerQuarter(every(120), 480),
+          triplets: Tracker.rowsPerQuarter(every(160), 480),
+          thirtySeconds: Tracker.rowsPerQuarter(every(60), 480),
+          none: Tracker.rowsPerQuarter([], 480),
+          fourFour: Tracker.rowsPerBeat([4, 4], 4),
+          sixEight: Tracker.rowsPerBeat([6, 8], 4),
+          threeEight: Tracker.rowsPerBeat([3, 8], 4),
+          twoTwo: Tracker.rowsPerBeat([2, 2], 4),
+        }));
+        """
+    )
+    assert answer == {
+        "sixteenths": 4,
+        "triplets": 6,
+        "thirtySeconds": 8,
+        "none": 4,
+        "fourFour": 4,
+        "sixEight": 6,
+        "threeEight": 2,
+        "twoTwo": 8,
     }

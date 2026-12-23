@@ -28,6 +28,13 @@
   const limits = { maxBytes, maxMb, maxPages };
   const Files = window.SheetFiles;
   const sections = { choose: $("choose"), progress: $("progress"), done: $("done"), failed: $("failed") };
+  const views = ["pattern", "city", "score", "original"];
+  const dissolve = window.Stage.dissolve($("dissolve"));
+  const playback = window.Stage.playback({
+    pattern: $("pattern"),
+    city: $("city"),
+    scopes: $("scopes"),
+  });
   const input = $("file");
   const drop = $("drop");
 
@@ -44,6 +51,7 @@
 
   function show(name, focus) {
     for (const [key, section] of Object.entries(sections)) section.hidden = key !== name;
+    if (name !== "progress") dissolve.stop();
     if (focus) {
       const heading = sections[name].querySelector("h2");
       if (heading) heading.focus();
@@ -123,10 +131,22 @@
     else input.focus();
   }
 
-  function showProgress(stage, pages) {
+  // Mark the steps before `stage` as done and its own as under way.
+  function showSteps(stage) {
+    const steps = [...$("steps").children];
+    const now = steps.findIndex((step) => step.dataset.stage === stage);
+    steps.forEach((step, index) => {
+      step.dataset.state = index < now ? "done" : index === now ? "now" : "next";
+    });
+  }
+
+  function showProgress(stage, job) {
+    const { pages } = job;
     show("progress", sections.progress.hidden);
     const text = STAGES[stage] || STAGES.queued;
     $("stage").textContent = text;
+    showSteps(stage);
+    dissolve.start(recognisedPages(job).map((page) => pageUrl(job.id, page)));
     $("pages").textContent = pages ? `${pages} ${pages === 1 ? "page" : "pages"}` : "";
     announce(text);
   }
@@ -170,6 +190,8 @@
 
   const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
+  const pageUrl = (jobId, page) => `/api/jobs/${encodeURIComponent(jobId)}/pages/${page}.png`;
+
   // The pages that were recognised: the ones chosen, or every page.
   function recognisedPages(job) {
     if (Array.isArray(job.selected_pages)) return job.selected_pages;
@@ -194,8 +216,6 @@
     const score = $("score");
     const original = $("original");
     const summary = $("score-summary");
-    const showScore = $("show-score");
-    const showOriginal = $("show-original");
     let osmd = null; // the drawing that finished loading for the current job
     let drawing = null; // the latest drawing made, finished or not
 
@@ -212,17 +232,22 @@
     }
 
     function view(name) {
-      const onScore = name === "score";
-      showScore.setAttribute("aria-pressed", String(onScore));
-      showOriginal.setAttribute("aria-pressed", String(!onScore));
-      score.hidden = !onScore;
-      summary.hidden = !onScore;
-      original.hidden = onScore;
+      for (const each of views) {
+        $(`show-${each}`).setAttribute("aria-pressed", String(each === name));
+        $(each).hidden = each !== name;
+      }
       // The score is drawn to its container's width, which is zero while it is hidden.
-      if (onScore && osmd) osmd.render();
+      if (name === "score" && osmd) osmd.render();
+      playback.show(name);
     }
-    showScore.addEventListener("click", () => view("score"));
-    showOriginal.addEventListener("click", () => view("original"));
+    for (const each of views) $(`show-${each}`).addEventListener("click", () => view(each));
+
+    // The pattern and the city are drawn from the MIDI's notes; without any, show the score.
+    function hasNotes(any) {
+      $("show-pattern").disabled = !any;
+      $("show-city").disabled = !any;
+      if (!any && $("score").hidden && original.hidden) view("score");
+    }
 
     function clear() {
       dispose(drawing);
@@ -231,7 +256,8 @@
       original.replaceChildren();
       summary.textContent = "";
       osmd = null;
-      view("score");
+      hasNotes(true);
+      view("pattern");
     }
 
     async function load(job, run) {
@@ -239,7 +265,7 @@
       const pages = recognisedPages(job);
       for (const page of pages) {
         const image = document.createElement("img");
-        image.src = `/api/jobs/${encodeURIComponent(job.id)}/pages/${page}.png`;
+        image.src = pageUrl(job.id, page);
         image.alt = `Page ${page} of ${job.pages} of your upload`;
         image.loading = "lazy";
         original.append(image);
@@ -278,7 +304,7 @@
       }
     }
 
-    return { load, clear };
+    return { load, clear, hasNotes };
   })();
 
   // Plays MIDI with the Web Audio API's oscillators, so no soundfont has to be downloaded.
@@ -296,6 +322,7 @@
 
     let context = null;
     let master = null;
+    let buses = []; // an analyser for each part, which its oscilloscope reads
     let notes = [];
     let duration = 0;
     let offset = 0; // seconds into the piece when playback (re)started, or where it's paused
@@ -323,6 +350,7 @@
       const text = `${clock(seconds)} of ${clock(duration)}`;
       position.setAttribute("aria-valuetext", text);
       time.textContent = `${clock(seconds)} / ${clock(duration)}`;
+      playback.draw(seconds, playing, buses);
     }
 
     function silence() {
@@ -334,6 +362,15 @@
         }
       }
       voices = new Set();
+    }
+
+    function bus(part) {
+      if (!buses[part]) {
+        buses[part] = context.createAnalyser();
+        buses[part].fftSize = 1024;
+        buses[part].connect(master);
+      }
+      return buses[part];
     }
 
     function voice(note, when) {
@@ -348,7 +385,7 @@
       gain.gain.linearRampToValueAtTime(level, when + 0.01);
       gain.gain.setTargetAtTime(level * 0.6, when + 0.01, 0.2);
       gain.gain.setTargetAtTime(0, end, 0.03);
-      osc.connect(gain).connect(master);
+      osc.connect(gain).connect(bus(note.part));
       osc.start(when);
       osc.stop(end + 0.2);
       voices.add(osc);
@@ -455,6 +492,7 @@
       position.disabled = true;
       position.max = "0";
       message.textContent = "";
+      playback.clear();
       showPosition(0);
     }
 
@@ -468,12 +506,15 @@
         if (!response.ok) throw new Error(`HTTP ${response.status}`);
         const midi = new window.Midi(await response.arrayBuffer());
         if (run !== generation || mine !== loading) return;
-        notes = midi.tracks
-          .flatMap((track) => (track.channel === 9 ? [] : track.notes))
-          .sort((a, b) => a.time - b.time);
-        duration = notes.reduce((end, note) => Math.max(end, note.time + note.duration), 0);
+        const music = window.Tracker.read(midi);
+        ({ notes, duration } = music);
+        if (notes.length) playback.load(music);
+        preview.hasNotes(notes.length > 0);
       } catch {
-        if (run === generation && mine === loading) message.textContent = NO_PLAYBACK;
+        if (run === generation && mine === loading) {
+          message.textContent = NO_PLAYBACK;
+          preview.hasNotes(false);
+        }
         return;
       }
       message.textContent = "";
@@ -709,7 +750,7 @@
       current = job.id;
       fail(job.error || "This file couldn't be converted.");
     } else {
-      showProgress(job.status === "queued" ? "queued" : job.stage, job.pages);
+      showProgress(job.status === "queued" ? "queued" : job.stage, job);
       timer = setTimeout(() => poll(jobId, run), POLL_MS);
     }
   }
@@ -827,6 +868,7 @@
     $("file-name").textContent =
       files.length === 1 ? files[0].name : `${files[0].name} and ${files.length - 1} more`;
     $("stage").textContent = "Uploading…";
+    showSteps(null);
     $("pages").textContent = "";
     show("progress", true);
     announce("Uploading…");

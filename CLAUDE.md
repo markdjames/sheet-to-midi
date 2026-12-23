@@ -66,6 +66,13 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   the type, a damaged header, a password or too many pages), and `UploadLimit` (a
   small ASGI middleware) stops an oversized body while it is received, answering in the same
   JSON as every other error; a page that fails to render fails the job.
+- **Look:** the page is styled after 90s music trackers, in the icon's colours
+  (`desktop/art/palette.py`, `style.css`). While a job runs `Stage.dissolve` pixelates the job's
+  own pages; it shows activity, not progress. A finished job opens on the Pattern, with Score
+  City, the drawn score and the original pages as other views. Pattern, city and the
+  oscilloscopes (an analyser per part) are drawn by `Stage.playback` from `Tracker.read(midi)`,
+  at each position the player shows. The CSP blocks `style` attributes in markup, so set styles
+  from script or `style.css`; `url(` is refused by a test, so pictures are `<img>`.
 - **`/health`** is the Docker image's health check: 200 when the Audiveris launcher exists and
   is executable and a file can be created in `DATA_DIR/jobs`, else 503 with `failed` naming the
   checks. It runs every 30 s, so it must never start Audiveris (a JVM, maybe under emulation).
@@ -119,12 +126,17 @@ src/sheet_to_midi/
   jobs.py       JobStore (jobs on disk) and JobRunner (background worker threads)
   desktop.py    the desktop app: private local server, window, lock, self-test
   limits.py     RateLimiter and client_address for the upload gate
-  static/       the upload page (index.html, style.css, app.js, files.js)
+  static/       the page (index.html, style.css, app.js), files.js and tracker.js (plain functions
+                tested in Node), stage.js (canvas and pattern drawing), art/ (drawn by desktop/art)
 tests/          pytest; tests needing Audiveris are marked @pytest.mark.audiveris
 Dockerfile                     linux/amd64 image (ubuntu:24.04, Audiveris, non-root, /data
                                volume, HEALTHCHECK on /health); tests/test_docker.py checks it
                                without Docker, since CI doesn't build it
-desktop/                       the Mac app: PyInstaller recipe and build-mac.sh (needs a Mac)
+desktop/                       the Mac app: PyInstaller recipe and build-mac.sh (needs a Mac);
+                               dmg-settings.py lays out the disk image's window (dmgbuild)
+desktop/art/                   draws icon.icns and dmg-background*.png, which are committed: run
+                               make_icon.py (needs a Mac), make_dmg_background.py and
+                               make_page_art.py after a change
 scripts/install-audiveris.sh   pinned Audiveris install (unpacks the .deb; prints the binary path)
 scripts/install-ocr-data.sh    pinned English OCR data (tesseract-ocr/tessdata, not Ubuntu's LSTM-only
                                package: Audiveris 5.9 needs the legacy engine); prints TESSDATA_PREFIX

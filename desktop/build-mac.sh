@@ -67,12 +67,9 @@ TXT
 codesign --force --sign - "$APP"
 codesign --verify --strict "$APP"
 
-mkdir "$work/dmg"
-ditto "$APP" "$work/dmg/Sheet to MIDI.app"
-ln -s /Applications "$work/dmg/Applications"
 # "Resource busy" comes and goes while macOS scans the new files, so try a few times.
 for attempt in 1 2 3 4 5; do
-  hdiutil create -volname "Sheet to MIDI" -srcfolder "$work/dmg" -format UDZO -ov "$DMG" && break
+  uv run --no-sync dmgbuild -s desktop/dmg-settings.py -D app="$APP" "Sheet to MIDI" "$DMG" && break
   [ "$attempt" -lt 5 ] || exit 1
   sleep 5
 done
