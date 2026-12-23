@@ -1,8 +1,9 @@
 # Sheet to MIDI
 
 Web app: upload a PDF or images of printed sheet music, get back MIDI and MusicXML.
-This repo is built by the software factory (markdjames/software-factory, Repo key
-`sheet-to-midi`, risk: low): each Jira ticket in project SF becomes one PR.
+Open source under the MIT licence. The maintainer's private automation, the software factory
+(markdjames/software-factory, Repo key `sheet-to-midi`, risk: low), also works here: each Jira
+ticket in project SF becomes one PR.
 
 ## Pipeline
 
@@ -109,6 +110,10 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   result. On a Mac Audiveris finds its log and settings folders by `$HOME`, so the engine points
   that into the job as well. Links out of the page need `target="_blank"`, or they replace the
   app in its window.
+- **Licences and releases:** `desktop/collect_licenses.py` copies the licence of every Python
+  package into the Mac app and fails the build if one has none (add its text to
+  `desktop/licenses/`). Pushing a `v<version>` tag runs `release.yml`, which builds the app
+  through the "Mac app" workflow and drafts a release with Audiveris's source beside it.
 - **Not yet handled:** shutdown drops queued jobs (the
   next start fails them as interrupted) but waits for a running one to finish.
   `create_app(settings, engine=...)` takes a `FakeEngine` in tests; use `TestClient` as a
@@ -134,6 +139,8 @@ Dockerfile                     linux/amd64 image (ubuntu:24.04, Audiveris, non-r
                                without Docker, since CI doesn't build it
 desktop/                       the Mac app: PyInstaller recipe and build-mac.sh (needs a Mac);
                                dmg-settings.py lays out the disk image's window (dmgbuild)
+desktop/licenses/              licence texts that packages leave out, and those of Python's own libraries
+docs/                          the README's screenshots
 desktop/art/                   draws icon.icns and dmg-background*.png, which are committed: run
                                make_icon.py (needs a Mac), make_dmg_background.py and
                                make_page_art.py after a change

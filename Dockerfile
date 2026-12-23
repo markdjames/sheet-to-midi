@@ -55,7 +55,7 @@ ENV UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     UV_PYTHON=/usr/bin/$PYTHON
 # Dependencies first, so a change to the app's code doesn't reinstall them.
-COPY pyproject.toml uv.lock README.md ./
+COPY pyproject.toml uv.lock README.md LICENSE ./
 RUN /opt/uv/bin/uv sync --locked --no-dev --no-install-project
 COPY src ./src
 RUN /opt/uv/bin/uv sync --locked --no-dev --no-editable

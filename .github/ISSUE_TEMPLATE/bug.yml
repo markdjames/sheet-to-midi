@@ -1,0 +1,43 @@
+name: Bug report
+description: Something doesn't work
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: >-
+        Don't attach music that is still in copyright. For security problems, use
+        "Report a vulnerability" on the Security tab instead.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the kind of file (PDF, scan or photo) and how many pages it has.
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How are you running it?
+      options: [Mac app, Docker, From source]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit, and operating system
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: >-
+        For the Mac app, ~/Library/Application Support/Sheet to MIDI/app.log. Check it for
+        anything private first.
+      render: text
