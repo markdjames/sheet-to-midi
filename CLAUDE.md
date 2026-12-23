@@ -90,6 +90,15 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   recognition needs `TESSDATA_PREFIX` set to the tessdata folder itself (the Docker image sets
   `/opt/tessdata`), holding data with Tesseract's legacy engine, which Audiveris 5.9 always uses.
   `SecurityHeaders` adds the CSP, `nosniff` and `no-store` on `/api/jobs`; a vendored script that needs anything beyond `'self'` breaks it.
+- **Desktop app** (`desktop.py`, packaged by `desktop/`): the same app and page on a free port of
+  127.0.0.1 in a pywebview window (the `desktop` extra; the browser without it). `LocalOnly`
+  refuses every request without the per-launch token's cookie. `desktop_settings` sets looser
+  limits, `lock` allows one copy per data folder, and quitting kills Audiveris
+  (`AudiverisEngine.stop`). `desktop/build-mac.sh` puts the unmodified Audiveris.app and the OCR
+  data in the bundle's Resources; the "Mac app" workflow runs it and then `--self-test` on the
+  result. On a Mac Audiveris finds its log and settings folders by `$HOME`, so the engine points
+  that into the job as well. Links out of the page need `target="_blank"`, or they replace the
+  app in its window.
 - **Not yet handled:** shutdown drops queued jobs (the
   next start fails them as interrupted) but waits for a running one to finish.
   `create_app(settings, engine=...)` takes a `FakeEngine` in tests; use `TestClient` as a
@@ -105,12 +114,14 @@ src/sheet_to_midi/
   omr/          OmrEngine protocol, AudiverisEngine, FakeEngine, make_engine
   midi.py       MusicXML files → one joined score → MIDI + score.musicxml (to_midi)
   jobs.py       JobStore (jobs on disk) and JobRunner (background worker threads)
+  desktop.py    the desktop app: private local server, window, lock, self-test
   limits.py     RateLimiter and client_address for the upload gate
   static/       the upload page (index.html, style.css, app.js, files.js)
 tests/          pytest; tests needing Audiveris are marked @pytest.mark.audiveris
 Dockerfile                     linux/amd64 image (ubuntu:24.04, Audiveris, non-root, /data
                                volume, HEALTHCHECK on /health); tests/test_docker.py checks it
                                without Docker, since CI doesn't build it
+desktop/                       the Mac app: PyInstaller recipe and build-mac.sh (needs a Mac)
 scripts/install-audiveris.sh   pinned Audiveris install (unpacks the .deb; prints the binary path)
 scripts/install-ocr-data.sh    pinned English OCR data (tesseract-ocr/tessdata, not Ubuntu's LSTM-only
                                package: Audiveris 5.9 needs the legacy engine); prints TESSDATA_PREFIX
