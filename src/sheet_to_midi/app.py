@@ -66,6 +66,12 @@ CONTENT_SECURITY_POLICY = (
     "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; "
     "form-action 'self'; frame-ancestors 'none'"
 )
+FILE_USE = "Your file is read on this server and isn't shared with anyone else."
+FILE_USE_DESKTOP = "Your file is read on this computer and never leaves it."
+FILES_KEPT = "{retention} after the conversion finishes"
+FILES_KEPT_DESKTOP = (
+    "when you quit the app, or {retention} after the conversion finishes if it is still open"
+)
 OK = "ok"
 BUSY = "The MIDI is already being updated. Try again in a moment."
 QUEUE_FULL = "Busy, please try again in a few minutes."
@@ -277,12 +283,12 @@ def create_app(
 
     @app.get("/api/jobs/{job_id}/score.mid")
     def download_midi(job_id: str) -> FileResponse:
-        job = _finished(store, job_id)
+        job = finished_job(store, job_id)
         return _download(store.midi(job.id), MIDI_TYPE, job.filename, ".mid")
 
     @app.get("/api/jobs/{job_id}/score.musicxml")
     def download_musicxml(job_id: str) -> FileResponse:
-        job = _finished(store, job_id)
+        job = finished_job(store, job_id)
         return _download(store.musicxml(job.id), MUSICXML_TYPE, job.filename, ".musicxml")
 
     return app
@@ -372,7 +378,11 @@ def index_page(settings: Settings) -> str:
         "max_upload_mb": settings.max_upload_mb,
         "max_upload_bytes": settings.max_upload_bytes,
         "max_pages": settings.max_pages,
-        "retention": retention_text(settings.retention_minutes),
+        "file_use": FILE_USE_DESKTOP if settings.desktop else FILE_USE,
+        "files_kept": (FILES_KEPT_DESKTOP if settings.desktop else FILES_KEPT).format(
+            retention=retention_text(settings.retention_minutes)
+        ),
+        "desktop": str(settings.desktop).lower(),
     }.items():
         page = page.replace("{{" + name + "}}", str(value))
     return page
@@ -621,7 +631,7 @@ def _missing(store: JobStore, job_id: str) -> NoReturn:
     raise HTTPException(404, NOT_FOUND) from None
 
 
-def _finished(store: JobStore, job_id: str) -> Job:
+def finished_job(store: JobStore, job_id: str) -> Job:
     job = _job(store, job_id)
     if job.status != Status.DONE:
         raise HTTPException(409, NOT_READY)

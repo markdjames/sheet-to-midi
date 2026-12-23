@@ -7,6 +7,8 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
+import threading
 from pathlib import Path
 
 from sheet_to_midi.omr.base import ENGINE_ERROR, NO_MUSIC, TIMED_OUT, RecognitionFailed
@@ -14,7 +16,8 @@ from sheet_to_midi.omr.base import ENGINE_ERROR, NO_MUSIC, TIMED_OUT, Recognitio
 LOG_NAME = "audiveris.log"
 # Audiveris also keeps a log of its own, with every input's path, in the user's cache folder
 # ($XDG_CACHE_HOME/AudiverisLtd/audiveris/log). Pointing XDG_CACHE_HOME here keeps it in the
-# work directory, so it goes when the job does.
+# work directory, so it goes when the job does. On a Mac it goes by $HOME instead (its log is in
+# ~/Library/AudiverisLtd, its settings in ~/Library/Application Support), so that is moved too.
 CACHE_DIR_NAME = "cache"
 LOG_TAIL_LINES = 40
 # The Linux launcher's own options set -Xms512m -Xmx8G, and JAVA_TOOL_OPTIONS comes before
@@ -39,6 +42,21 @@ class AudiverisEngine:
         self.timeout_s = timeout_s
         self.max_heap = max_heap
         self.niceness = niceness
+        self._lock = threading.Lock()
+        self._running: set[subprocess.Popen[bytes]] = set()
+        self._stopped = False
+
+    @property
+    def running(self) -> bool:
+        with self._lock:
+            return bool(self._running)
+
+    def stop(self) -> None:
+        """Kill any Audiveris that is running and start no more, for an app that is quitting."""
+        with self._lock:
+            self._stopped = True
+            for process in self._running:
+                _signal_group(process)
 
     def command(self, args: list[str]) -> list[str]:
         """The command line that runs Audiveris with `args`, under `nice` if asked and found."""
@@ -52,6 +70,8 @@ class AudiverisEngine:
         env = dict(os.environ)
         if cache_dir is not None:
             env["XDG_CACHE_HOME"] = str(cache_dir)
+            if sys.platform == "darwin":
+                env["HOME"] = str(cache_dir)
         if self.max_heap:
             # -Xms too, so an initial heap set elsewhere can't be larger than the cap.
             initial = self.max_heap
@@ -83,18 +103,24 @@ class AudiverisEngine:
 
         args = ["-batch", "-transcribe", "-export", "-output", str(workdir)]
         log_path = workdir / LOG_NAME
+        cache_dir = workdir / CACHE_DIR_NAME
+        cache_dir.mkdir(exist_ok=True)
         with log_path.open("wb") as log:
             # A new session, so a timeout can kill the JVM the launcher starts, not just the
             # launcher.
             try:
-                process = subprocess.Popen(
-                    self.command([*args, *map(str, pages)]),
-                    env=self.environment(workdir / CACHE_DIR_NAME),
-                    stdin=subprocess.DEVNULL,
-                    stdout=log,
-                    stderr=subprocess.STDOUT,
-                    start_new_session=True,
-                )
+                with self._lock:
+                    if self._stopped:
+                        raise RecognitionFailed(ENGINE_ERROR, "The app is quitting.")
+                    process = subprocess.Popen(
+                        self.command([*args, *map(str, pages)]),
+                        env=self.environment(cache_dir),
+                        stdin=subprocess.DEVNULL,
+                        stdout=log,
+                        stderr=subprocess.STDOUT,
+                        start_new_session=True,
+                    )
+                    self._running.add(process)
             except OSError as e:
                 raise RecognitionFailed(ENGINE_ERROR, f"Couldn't start {self.binary}: {e}") from e
             try:
@@ -105,6 +131,9 @@ class AudiverisEngine:
             except BaseException:
                 _kill_group(process)
                 raise
+            finally:
+                with self._lock:
+                    self._running.discard(process)
 
         if returncode != 0:
             raise RecognitionFailed(ENGINE_ERROR, _tail(log_path))
@@ -133,9 +162,14 @@ def _outputs_for(workdir: Path, stem: str) -> list[Path]:
     return ([single] if single.is_file() else []) + [path for _, path in sorted(movements)]
 
 
-def _kill_group(process: subprocess.Popen[bytes]) -> None:
-    with contextlib.suppress(ProcessLookupError):
+def _signal_group(process: subprocess.Popen[bytes]) -> None:
+    # A Mac answers EPERM, not ESRCH, for a group whose processes have all just exited.
+    with contextlib.suppress(ProcessLookupError, PermissionError):
         os.killpg(process.pid, signal.SIGKILL)
+
+
+def _kill_group(process: subprocess.Popen[bytes]) -> None:
+    _signal_group(process)
     process.wait()
 
 

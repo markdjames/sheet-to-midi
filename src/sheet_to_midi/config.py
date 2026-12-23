@@ -47,6 +47,8 @@ class Settings:
     audiveris_niceness: int = DEFAULT_AUDIVERIS_NICENESS
     # How long a job's files are kept once it has finished; then they are deleted.
     retention_minutes: int = DEFAULT_RETENTION_MINUTES
+    # Set by desktop.py, not the environment: the page then says the files stay on this computer.
+    desktop: bool = False
 
     @property
     def max_upload_bytes(self) -> int:

@@ -1,0 +1,75 @@
+name: Mac app
+
+# Mac minutes cost ten times Linux ones on a private repo, so this runs only when the
+# packaging changes, or by hand.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - desktop/**
+      - src/sheet_to_midi/desktop.py
+      - .github/workflows/desktop-mac.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-app-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Build
+        run: desktop/build-mac.sh
+
+      # The app from the finished .dmg, with the bare environment Finder gives an app.
+      - name: Convert a score with the finished app
+        run: |
+          hdiutil attach dist/*.dmg -nobrowse -quiet -mountpoint "$RUNNER_TEMP/dmg"
+          ditto "$RUNNER_TEMP/dmg/Sheet to MIDI.app" "$RUNNER_TEMP/Sheet to MIDI.app"
+          hdiutil detach "$RUNNER_TEMP/dmg" -quiet
+          (sleep 10; screencapture -x "$RUNNER_TEMP/window.png" || true) &
+          env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            "$RUNNER_TEMP/Sheet to MIDI.app/Contents/MacOS/sheet-to-midi" \
+            --data-dir "$RUNNER_TEMP/data" --self-test "$PWD/tests/fixtures/c-major-scale.png"
+          wait
+          codesign --verify --strict "$RUNNER_TEMP/Sheet to MIDI.app"
+          test ! -e "$RUNNER_TEMP/data/jobs"
+          # Audiveris must keep its log, which names the files it read, inside the job.
+          test ! -e "$HOME/Library/AudiverisLtd"
+
+      - name: Quit with Cmd-Q in the middle of a conversion
+        run: |
+          "$RUNNER_TEMP/Sheet to MIDI.app/Contents/MacOS/sheet-to-midi" \
+            --data-dir "$RUNNER_TEMP/data" --quit-midway \
+            --self-test "$PWD/tests/fixtures/c-major-scale.png" | tee "$RUNNER_TEMP/quit.txt"
+          grep -q "Quitting while Audiveris is running" "$RUNNER_TEMP/quit.txt"
+          sleep 1
+          if pgrep -fl "Audiveris.app/Contents/MacOS"; then
+            echo "Audiveris is still running." >&2
+            exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/data/jobs"
+
+      - name: Log
+        if: always()
+        run: cat "$RUNNER_TEMP/data/app.log" || true
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: sheet-to-midi-mac
+          path: |
+            dist/*.dmg
+            dist/*.tar.gz
+            ${{ runner.temp }}/window.png
+          retention-days: 14
