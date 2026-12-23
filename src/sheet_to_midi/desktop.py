@@ -257,7 +257,13 @@ def _show_window(server: LocalServer) -> bool:
     except ImportError:
         return False
     window = webview.create_window(
-        APP_NAME, server.url, width=1000, height=820, min_size=(480, 480)
+        APP_NAME,
+        server.url,
+        width=1080,
+        height=880,
+        min_size=(480, 480),
+        # The page's own, so the window doesn't flash white while the page loads.
+        background_color="#17133d",
     )
     # Quitting from the menu or with Cmd-Q ends the process on a Mac without returning from
     # webview.start(), so the clean-up has to happen here, however the window is closed.
