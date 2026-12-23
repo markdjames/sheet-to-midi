@@ -15,6 +15,24 @@ PDF / image → page images (pypdfium2) → Audiveris (optical music recognition
 Recognition is best on clean, printed scores. Dense piano music, phone photos and handwriting
 produce more errors.
 
+## Mac app
+
+For Apple silicon Macs there is an app with everything inside: nothing else to install, and
+your files stay on the computer. It isn't published yet; the "Mac app" workflow builds it (the
+`sheet-to-midi-mac` artifact of a run), or build it on a Mac with
+[uv](https://docs.astral.sh/uv/) by running `desktop/build-mac.sh`.
+
+Open the `.dmg` and drag Sheet to MIDI to Applications. The app isn't signed with an Apple
+account, so the first time macOS refuses to open it: go to System Settings → Privacy & Security,
+scroll down and choose Open Anyway.
+
+Its limits are looser than the server's: 200 MB and 100 pages an upload, no hourly limit, and
+files deleted after 7 days. They, and its log (`app.log`), are kept in
+`~/Library/Application Support/Sheet to MIDI`.
+
+To run the same thing from source, `uv run python -m sheet_to_midi.desktop` (add
+`--extra desktop` for a window of its own instead of your browser).
+
 ## Running locally
 
 Needs [uv](https://docs.astral.sh/uv/) and Linux x86_64 (Audiveris is installed from its Ubuntu

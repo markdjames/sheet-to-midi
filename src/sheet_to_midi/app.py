@@ -66,6 +66,8 @@ CONTENT_SECURITY_POLICY = (
     "connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; "
     "form-action 'self'; frame-ancestors 'none'"
 )
+FILE_USE = "Your file is read on this server and isn't shared with anyone else."
+FILE_USE_DESKTOP = "Your file is read on this computer and never leaves it."
 OK = "ok"
 BUSY = "The MIDI is already being updated. Try again in a moment."
 QUEUE_FULL = "Busy, please try again in a few minutes."
@@ -373,6 +375,7 @@ def index_page(settings: Settings) -> str:
         "max_upload_bytes": settings.max_upload_bytes,
         "max_pages": settings.max_pages,
         "retention": retention_text(settings.retention_minutes),
+        "file_use": FILE_USE_DESKTOP if settings.desktop else FILE_USE,
     }.items():
         page = page.replace("{{" + name + "}}", str(value))
     return page
