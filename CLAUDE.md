@@ -94,7 +94,10 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   127.0.0.1 in a pywebview window (the `desktop` extra; the browser without it). `LocalOnly`
   refuses every request without the per-launch token's cookie. `desktop_settings` sets looser
   limits, `lock` allows one copy per data folder, and quitting kills Audiveris
-  (`AudiverisEngine.stop`). `desktop/build-mac.sh` puts the unmodified Audiveris.app and the OCR
+  (`AudiverisEngine.stop`) and deletes every job, from the window's `closing` event, because on a
+  Mac Cmd-Q never returns from `webview.start()`. Starting deletes what a crash left. The window
+  saves results through `POST /desktop/save/{id}/{kind}`, not pywebview's downloads, which can't
+  replace a file. `desktop/build-mac.sh` puts the unmodified Audiveris.app and the OCR
   data in the bundle's Resources; the "Mac app" workflow runs it and then `--self-test` on the
   result. On a Mac Audiveris finds its log and settings folders by `$HOME`, so the engine points
   that into the job as well. Links out of the page need `target="_blank"`, or they replace the

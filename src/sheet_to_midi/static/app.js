@@ -134,6 +134,7 @@
   function showDone(job) {
     current = job.id;
     $("delete-message").textContent = "";
+    $("save-message").textContent = "";
     $("download-midi").href = job.downloads.midi;
     $("download-musicxml").href = job.downloads.musicxml;
     midiOptions.load(job, generation);
@@ -599,6 +600,42 @@
     instrument.addEventListener("change", send);
     return { load, clear };
   })();
+
+  // In the desktop app's window the app itself asks where to save and writes the file: the
+  // window's own downloads fail without a word when a file is to be replaced. Opened in a
+  // browser instead, the app answers 501 and the link downloads as it does on a server.
+  let savesItself = body.dataset.desktop === "true";
+  async function saveFile(link, kind) {
+    const run = generation;
+    const message = $("save-message");
+    message.textContent = "";
+    let text = "";
+    try {
+      const response = await fetch(`/desktop/save/${encodeURIComponent(current)}/${kind}`, {
+        method: "POST",
+      });
+      if (response.status === 501) {
+        savesItself = false;
+        link.click();
+      } else if (response.ok) {
+        const { saved } = await response.json();
+        if (saved) text = `Saved ${saved}.`;
+      } else {
+        text = await errorMessage(response);
+      }
+    } catch {
+      text = NETWORK_ERROR;
+    }
+    if (run === generation) message.textContent = text;
+  }
+  for (const kind of ["midi", "musicxml"]) {
+    const link = $(`download-${kind}`);
+    link.addEventListener("click", (event) => {
+      if (!savesItself || !current) return;
+      event.preventDefault();
+      saveFile(link, kind);
+    });
+  }
 
   async function deleteFiles(button, message) {
     const jobId = current;

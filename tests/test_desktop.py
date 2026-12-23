@@ -1,10 +1,12 @@
 """The desktop app: its private server, settings, lock and shutdown (the window itself is
 checked by the packaging build's self-test)."""
 
+import json
 import subprocess
 import sys
 import threading
 import time
+import types
 import urllib.error
 import urllib.request
 from http.cookiejar import CookieJar
@@ -16,6 +18,8 @@ from fastapi.testclient import TestClient
 from sheet_to_midi import desktop
 from sheet_to_midi.app import create_app
 from sheet_to_midi.config import Settings
+from sheet_to_midi.jobs import Status
+from sheet_to_midi.midi import MidiOptions
 from sheet_to_midi.omr import AudiverisEngine, RecognitionFailed
 
 from .conftest import audiveris_bin
@@ -82,6 +86,8 @@ def test_the_hosted_page_keeps_its_own_privacy_text(tmp_path):
     with TestClient(create_app(Settings(audiveris_bin=None, data_dir=tmp_path))) as client:
         page = client.get("/").text
     assert "read on this server" in page
+    assert "deleted an hour after the conversion finishes, or" in page
+    assert 'data-desktop="false"' in page
     assert "{{" not in page
 
 
@@ -154,3 +160,118 @@ def test_the_self_test_converts_a_score(tmp_path):
         assert desktop.self_test(server, SCALE_PNG) is None
     finally:
         server.stop()
+
+
+def test_another_programs_unreadable_cookie_doesnt_hide_ours(server):
+    cookie = f'prefs={{"a":1}}; {desktop.COOKIE}={server.token}'
+    assert status(f"http://{server.address}/", {"Cookie": cookie}) == 200
+
+
+def finished(server):
+    store = server.guard.app.state.jobs
+    job = store.create(b"x", "Für Elise.pdf", MidiOptions())
+    store.midi(job.id).write_bytes(b"MThd new")
+    store.musicxml(job.id).write_text("<score-partwise/>")
+    store.finish(job.id, status=Status.DONE)
+    return job
+
+
+def save(server, job_id, kind="midi"):
+    request = urllib.request.Request(
+        f"http://{server.address}/desktop/save/{job_id}/{kind}",
+        b"",
+        {"Cookie": f"{desktop.COOKIE}={server.token}"},
+    )
+    try:
+        with opener().open(request, timeout=10) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())
+
+
+def test_saving_replaces_the_file_the_person_chose(server, tmp_path):
+    job = finished(server)
+    target = tmp_path / "song.mid"
+    target.write_bytes(b"an older and longer file")
+    asked = []
+    server.ask_where = lambda name: asked.append(name) or target
+    assert save(server, job.id) == (200, {"saved": "song.mid"})
+    assert target.read_bytes() == b"MThd new"
+    save(server, job.id, "musicxml")
+    assert asked == ["Für Elise.mid", "Für Elise.musicxml"]
+
+
+def test_saving_can_be_cancelled_or_fail_or_have_no_window(server, tmp_path):
+    job = finished(server)
+    assert save(server, job.id)[0] == 501
+    server.ask_where = lambda name: None
+    assert save(server, job.id) == (200, {"saved": None})
+    server.ask_where = lambda name: tmp_path / "missing" / name
+    assert save(server, job.id) == (500, {"detail": desktop.SAVE_FAILED})
+    assert save(server, "nope")[0] == 404
+
+
+def test_jobs_are_deleted_on_starting_and_on_quitting(tmp_path):
+    left = tmp_path / "jobs" / "left-by-a-crash"
+    left.mkdir(parents=True)
+    server = desktop.LocalServer(desktop.desktop_settings(tmp_path))
+    server.start()
+    assert not left.exists()
+    finished(server)
+    assert (tmp_path / "jobs").exists()
+    server.stop()
+    server.stop()
+    assert not (tmp_path / "jobs").exists()
+
+
+class FakeWindowLibrary(types.ModuleType):
+    """Enough of pywebview: start() closes the window at once, or can't open one."""
+
+    class WebViewException(Exception):
+        pass
+
+    def __init__(self, works):
+        super().__init__("webview")
+        self.works = works
+        self.closing = []
+        events = types.SimpleNamespace(closing=self)
+        self.window = types.SimpleNamespace(events=events)
+
+    def __iadd__(self, handler):
+        self.closing.append(handler)
+        return self
+
+    def create_window(self, *args, **kwargs):
+        return self.window
+
+    def start(self):
+        if not self.works:
+            raise self.WebViewException("no GTK or Qt")
+        for handler in self.closing:
+            handler()
+
+
+def test_closing_the_window_stops_everything_before_the_window_library_returns(
+    server, tmp_path, monkeypatch
+):
+    monkeypatch.setitem(sys.modules, "webview", FakeWindowLibrary(works=True))
+    finished(server)
+    assert desktop._show_window(server)
+    assert not (tmp_path / "jobs").exists()
+    with pytest.raises(urllib.error.URLError):
+        status(f"http://{server.address}/")
+
+
+def test_the_browser_is_used_when_no_window_can_open(server, monkeypatch):
+    monkeypatch.setitem(sys.modules, "webview", FakeWindowLibrary(works=False))
+    opened = []
+    monkeypatch.setattr(desktop.webbrowser, "open", opened.append)
+
+    def interrupted(self):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(desktop.threading.Event, "wait", interrupted)
+    desktop.show(server)
+    monkeypatch.undo()
+    assert opened == [server.url]
+    assert server.ask_where is None
