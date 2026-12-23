@@ -53,12 +53,19 @@ scripts/install-ocr-data.sh "$resources/tessdata"
 curl -fsSL --retry 3 -o "$SOURCE" "$AUDIVERIS_REPO/archive/refs/tags/$AUDIVERIS.tar.gz"
 mkdir -p "$resources/licenses"
 tar -xzOf "$SOURCE" "audiveris-$AUDIVERIS/LICENSE" > "$resources/licenses/Audiveris-AGPL-3.0.txt"
+cp LICENSE "$resources/licenses/Sheet-to-MIDI-MIT.txt"
+uv run --no-sync python desktop/collect_licenses.py "$resources/licenses/packages"
 curl -fsSL --retry 3 -o "$resources/licenses/tessdata-Apache-2.0.txt" "$TESSDATA_LICENSE"
 cat > "$resources/licenses/README.txt" <<TXT
-This app contains Audiveris $AUDIVERIS, unmodified, as a separate program (Audiveris.app).
+Sheet to MIDI is free software under the MIT licence (Sheet-to-MIDI-MIT.txt).
+
+It contains Audiveris $AUDIVERIS, unmodified, as a separate program (Audiveris.app).
 Audiveris is free software under the GNU AGPL-3.0. Its source code is published beside this
 app's download, and at $AUDIVERIS_REPO/tree/$AUDIVERIS
-It also contains Tesseract's English data (tessdata), under the Apache License 2.0.
+
+It also contains Tesseract's English data (tessdata), under the Apache License 2.0, and Python
+with the packages listed in the packages folder, each beside its own licence. The licences of
+the scripts its page uses are beside them, in ../sheet_to_midi/static/vendor.
 TXT
 
 # Apple silicon runs nothing without a signature. "-" is an ad-hoc one: no Apple account, so
