@@ -4,8 +4,8 @@ name: Release
 # that the "Mac app" workflow built and tested from the same commit. Publish the draft by hand
 # from the repo's Releases page.
 #
-# It doesn't call that workflow to build the app again: GitHub never gave a called Mac job a
-# machine, while the same job started by a push got one in seconds.
+# It doesn't build the app itself: GitHub leaves this repo's Mac jobs queued until they are
+# cancelled when they run on a tag, though the same commit gets a machine at once on a branch.
 on:
   push:
     tags: ["v*"]
@@ -54,8 +54,9 @@ jobs:
             fi
             sleep 30
           done
-          echo "::error::No finished Mac app build of $commit. Start one with" \
-            "'gh workflow run desktop-mac.yml --ref $GITHUB_REF_NAME', then re-run this job."
+          echo "::error::No finished Mac app build of $commit. Start one from a branch at that" \
+            "commit, not from the tag: 'gh workflow run desktop-mac.yml --ref <branch>'." \
+            "Then re-run this job."
           exit 1
 
       # Audiveris's source goes beside the app that contains it, as its licence asks.
