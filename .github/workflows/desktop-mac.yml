@@ -1,13 +1,14 @@
 name: Mac app
 
-# Slow, so it runs only when the packaging changes, by hand, or for a release (release.yml).
+# Slow, so it runs only when the packaging or the version changes, or by hand. A release uses
+# the app this built from its commit (release.yml).
 on:
   workflow_dispatch:
-  workflow_call:
   push:
-    branches: ["**"]  # not tags, which ignore `paths` and would build a release twice
+    branches: ["**"]  # not tags, which ignore `paths`
     paths:
       - desktop/**
+      - pyproject.toml
       - src/sheet_to_midi/desktop.py
       - .github/workflows/desktop-mac.yml
 

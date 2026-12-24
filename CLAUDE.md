@@ -112,8 +112,8 @@ upload ──► input (PDF → page PNGs @300 DPI, images validated) ──► 
   app in its window.
 - **Licences and releases:** `desktop/collect_licenses.py` copies the licence of every Python
   package into the Mac app and fails the build if one has none (add its text to
-  `desktop/licenses/`). Pushing a `v<version>` tag runs `release.yml`, which builds the app
-  through the "Mac app" workflow and drafts a release with Audiveris's source beside it.
+  `desktop/licenses/`). Pushing a `v<version>` tag runs `release.yml`, which drafts a release
+  from the "Mac app" workflow's build of the same commit, with Audiveris's source beside it.
 - **Not yet handled:** shutdown drops queued jobs (the
   next start fails them as interrupted) but waits for a running one to finish.
   `create_app(settings, engine=...)` takes a `FakeEngine` in tests; use `TestClient` as a
