@@ -1,7 +1,11 @@
 name: Release
 
-# Push a tag such as v0.2.0 (the version in pyproject.toml) to build and test the Mac app and
-# draft a release with it. Publish the draft by hand from the repo's Releases page.
+# Push a tag such as v0.2.0 (the version in pyproject.toml) to draft a release with the Mac app
+# that the "Mac app" workflow built and tested from the same commit. Publish the draft by hand
+# from the repo's Releases page.
+#
+# It doesn't call that workflow to build the app again: GitHub never gave a called Mac job a
+# machine, while the same job started by a push got one in seconds.
 on:
   push:
     tags: ["v*"]
@@ -10,9 +14,15 @@ permissions:
   contents: read
 
 jobs:
-  version:
+  draft:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v7
 
@@ -24,30 +34,41 @@ jobs:
             exit 1
           fi
 
-  mac:
-    needs: version
-    uses: ./.github/workflows/desktop-mac.yml
-
-  draft:
-    needs: mac
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: sheet-to-midi-mac
-          path: build
+      # Waits for a build that is still going, and two minutes for one that has yet to appear.
+      - name: Find the Mac app built from this commit
+        id: build
+        run: |
+          commit="$(git rev-parse HEAD)"
+          for attempt in $(seq 80); do
+            runs="$(gh run list --workflow desktop-mac.yml --commit "$commit" \
+              --json databaseId,status,conclusion)"
+            run="$(jq -r '[.[] | select(.conclusion == "success")][0].databaseId // empty' <<< "$runs")"
+            if [ -n "$run" ]; then
+              echo "Using run $run."
+              echo "run=$run" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            going="$(jq '[.[] | select(.status != "completed")] | length' <<< "$runs")"
+            if [ "$going" -eq 0 ] && [ "$attempt" -gt 4 ]; then
+              break
+            fi
+            sleep 30
+          done
+          echo "::error::No finished Mac app build of $commit. Start one with" \
+            "'gh workflow run desktop-mac.yml --ref $GITHUB_REF_NAME', then re-run this job."
+          exit 1
 
       # Audiveris's source goes beside the app that contains it, as its licence asks.
-      - name: Draft the release
+      - name: Collect the files
         env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+          RUN: ${{ steps.build.outputs.run }}
         run: |
+          gh run download "$RUN" --name sheet-to-midi-mac --dir build
           mkdir release
           find build \( -name '*.dmg' -o -name '*-source.tar.gz' \) -exec mv {} release/ \;
+          test -f "release/Sheet-to-MIDI-${GITHUB_REF_NAME#v}-mac-arm64.dmg"
           test "$(ls release | wc -l)" -eq 2
           (cd release && sha256sum -- * > SHA256SUMS.txt)
-          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --draft --generate-notes
+
+      - name: Draft the release
+        run: gh release create "$GITHUB_REF_NAME" release/* --verify-tag --draft --generate-notes

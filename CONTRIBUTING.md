@@ -47,7 +47,8 @@ By contributing you agree that your work is released under the [MIT licence](LIC
 
 ## Releasing (maintainer)
 
-1. Set `version` in `pyproject.toml`, run `uv lock`, and merge that to `main`.
-2. Tag that commit `v<version>` and push the tag.
-3. The Release workflow builds and tests the Mac app, then drafts a release with the disk image,
-   Audiveris's source and checksums. Check it on the Releases page and publish it.
+1. Set `version` in `pyproject.toml`, run `uv lock`, and merge that to `main`. The "Mac app"
+   workflow then builds and tests the app.
+2. Tag the merged commit `v<version>` and push the tag, within 14 days, while the build is kept.
+3. The Release workflow drafts a release with that build, Audiveris's source and checksums. Check
+   it on the Releases page, write its notes and publish it.
