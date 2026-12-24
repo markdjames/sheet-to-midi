@@ -42,6 +42,8 @@ if sys.platform == "darwin":
         bundle_identifier="com.github.markdjames.sheet-to-midi",
         version=os.environ.get("APP_VERSION", "0.1.0"),
         info_plist={
+            # The newest that any bundled library asks for.
+            "LSMinimumSystemVersion": "14.0",
             "NSHighResolutionCapable": True,
             "LSApplicationCategoryType": "public.app-category.music",
             # The page is served over plain HTTP, from this computer only.

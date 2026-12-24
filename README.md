@@ -22,7 +22,7 @@ produce more errors.
 
 ## Mac app
 
-For Apple silicon Macs. Everything is inside, so there is nothing else to install, and your
+For Apple silicon Macs with macOS 14 or later. Everything is inside, so there is nothing else to install, and your
 files stay on your computer.
 
 1. Download the `.dmg` from [Releases](https://github.com/markdjames/sheet-to-midi/releases).
